@@ -1,0 +1,66 @@
+import io,json,shutil
+import fitz,pytest
+from fastapi.testclient import TestClient
+from backend.main import app
+from docx import Document
+from openpyxl import load_workbook
+from pptx import Presentation
+client=TestClient(app)
+@pytest.fixture
+def pdf():
+    with fitz.open() as d:
+        p=d.new_page();p.insert_text((70,70),'Hello world. SECRET123. The document is useful.');d.new_page().insert_text((70,70),'Second page of the test document.');return d.tobytes()
+def post(tool,data,opts=None,name='input.pdf'):
+    return client.post('/api/process/'+tool,files={'files':(name,data,'application/octet-stream')},data={'options':json.dumps(opts or {})})
+def ok(r):
+    assert r.status_code==200,r.text[:300];assert 'attachment' in r.headers['content-disposition'];return r.content
+def test_health():
+    assert client.get('/api/health').json()['service']=='iHatePDF';assert client.get('/').status_code==200
+
+def test_password_roundtrip(pdf):
+    enc=ok(post('protect',pdf,{'password':'Test1234'}))
+    with fitz.open(stream=enc,filetype='pdf') as d: assert d.needs_pass
+    assert post('unlock',enc,{'password':'incorrect'}).status_code==400
+    dec=ok(post('unlock',enc,{'password':'Test1234'}))
+    with fitz.open(stream=dec,filetype='pdf') as d: assert not d.needs_pass and len(d)==2
+
+def test_redact(pdf):
+    result=ok(post('redact',pdf,{'text':'SECRET123'}))
+    with fitz.open(stream=result,filetype='pdf') as d:
+        assert 'SECRET123' not in d[0].get_text();assert 'Hello' in d[0].get_text()
+    assert post('redact',pdf,{'text':'not-found'}).status_code==400
+
+def test_repair(pdf):
+    with fitz.open(stream=ok(post('repair',pdf)),filetype='pdf') as d: assert len(d)==2
+
+def test_office_exports(pdf):
+    doc=Document(io.BytesIO(ok(post('pdf-word',pdf))));assert any('Hello' in p.text for p in doc.paragraphs)
+    book=load_workbook(io.BytesIO(ok(post('pdf-excel',pdf))));assert 'Hello' in str(book['Page 1']['A1'].value)
+    deck=Presentation(io.BytesIO(ok(post('pdf-ppt',pdf))));assert len(deck.slides)==2
+
+def test_summary(pdf):
+    assert b'Hello' in ok(post('summarize',pdf,{'sentences':5}))
+
+def test_html():
+    data=ok(post('html-pdf',b'<h1>Hello HTML</h1>',name='input.html'))
+    with fitz.open(stream=data,filetype='pdf') as d: assert 'Hello HTML' in d[0].get_text()
+
+def test_errors(pdf):
+    assert post('unknown',pdf).status_code==404;assert post('protect',pdf,{'password':'x'}).status_code==400
+    assert post('repair',b'bad').status_code==422;assert post('repair',pdf,name='x.exe').status_code==400
+
+@pytest.mark.skipif(not shutil.which('soffice'),reason='LibreOffice unavailable')
+def test_word_to_pdf():
+    d=Document();d.add_paragraph('Office conversion smoke test');s=io.BytesIO();d.save(s)
+    with fitz.open(stream=ok(post('word-pdf',s.getvalue(),name='test.docx')),filetype='pdf') as x: assert 'Office conversion' in x[0].get_text()
+
+@pytest.mark.skipif(not shutil.which('gs'),reason='Ghostscript unavailable')
+def test_pdfa(pdf):
+    with fitz.open(stream=ok(post('pdfa',pdf)),filetype='pdf') as d:
+        assert len(d)==2;assert 'pdfaid:part' in d.get_xml_metadata()
+
+@pytest.mark.skipif(not shutil.which('tesseract'),reason='Tesseract unavailable')
+def test_ocr(pdf):
+    with fitz.open(stream=pdf,filetype='pdf') as original,fitz.open() as scanned:
+        p=original[0];image=p.get_pixmap(matrix=fitz.Matrix(2,2));scanned.new_page(width=p.rect.width,height=p.rect.height).insert_image(p.rect,pixmap=image);data=scanned.tobytes()
+    with fitz.open(stream=ok(post('ocr',data,{'lang':'eng'})),filetype='pdf') as d: assert 'Hello' in d[0].get_text()
