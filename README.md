@@ -2,7 +2,7 @@
 
 เว็บจัดการ PDF และรูปภาพ ภาษาไทยแบบ Local-first ที่พัฒนาขึ้นใหม่โดยอิสระ ได้แรงบันดาลใจจากหมวดเครื่องมือของ iLovePDF ไม่ได้ใช้ซอร์สโค้ด โลโก้ หรือทรัพย์สินของเว็บไซต์ดังกล่าว และไม่เกี่ยวข้องกับผู้ให้บริการนั้น
 
-**48 เครื่องมือไม่ซ้ำ: 32 Local + 16 Server** (PDF เดิม 34 รายการ + เครื่องมือภาพใหม่ 14 รายการ; หมวดภาพแสดง 17 รายการเมื่อรวม 3 เครื่องมือเชื่อมกับ PDF) เป็น MVP ที่มีการประมวลผลจริงตามขอบเขตที่ระบุด้านล่าง ไม่ใช่ระบบระดับเดียวกับบริการเชิงพาณิชย์ทุกประการ
+**49 เครื่องมือไม่ซ้ำ: 32 Local + 17 Server** (PDF เดิม 34 รายการ + เครื่องมือภาพใหม่ 15 รายการ; หมวดภาพแสดง 18 รายการเมื่อรวม 3 เครื่องมือเชื่อมกับ PDF) เป็น MVP ที่มีการประมวลผลจริงตามขอบเขตที่ระบุด้านล่าง ไม่ใช่ระบบระดับเดียวกับบริการเชิงพาณิชย์ทุกประการ
 
 ## 1. วิธีเปิดใช้งานผ่าน GitHub Pages (ฟรีสำหรับ public repository)
 
@@ -43,7 +43,7 @@ docker compose up --build
 
 หากต้องการให้หน้า GitHub Pages ใช้ Backend ให้ deploy Dockerfile บน VPS/container host ที่มี HTTPS แล้วกำหนด environment variable `ALLOWED_ORIGINS=https://YOUR-USERNAME.github.io` (ไม่มี path `/iHatePDF`) จากนั้นที่หน้าเว็บเลือก **ตั้งค่าเซิร์ฟเวอร์** → ใส่ origin ของ backend เช่น `https://pdf.example.com` → ทดสอบ → บันทึก เครื่องมือ Server จะขอความยินยอมก่อนส่งไฟล์
 
-ตัวอย่างสำหรับทดสอบแบบไม่ใช้ Docker: `python -m venv .venv` แล้ว activate virtualenv (`.venv\Scripts\activate` บน Windows หรือ `source .venv/bin/activate` บน macOS/Linux), `pip install -r requirements.txt` แล้ว `python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000` ต้องติดตั้ง LibreOffice, Tesseract + ภาษาที่ใช้, Ghostscript, ICC sRGB และ dependencies ของ WeasyPrint แยกตามระบบปฏิบัติการ สำหรับ PDF/A ตั้ง `PDFA_ICC` หาก path ไม่ตรงกับ Debian default
+ตัวอย่างสำหรับทดสอบแบบไม่ใช้ Docker: `python -m venv .venv` แล้ว activate virtualenv (`.venv\Scripts\activate` บน Windows หรือ `source .venv/bin/activate` บน macOS/Linux), `pip install -r requirements.txt` แล้ว `python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000` ต้องติดตั้ง LibreOffice, Tesseract + ภาษาที่ใช้, Ghostscript, ICC sRGB และ dependencies ของ WeasyPrint แยกตามระบบปฏิบัติการ สำหรับ PDF/A ตั้ง `PDFA_ICC` หาก path ไม่ตรงกับ Debian default; สำหรับ Image Background Remover ให้ดาวน์โหลดโมเดล [Silueta ONNX](https://github.com/danielgatis/rembg/releases/download/v0.0.0/silueta.onnx) ไปไว้ที่ `models/silueta.onnx` หรือกำหนด `BG_MODEL` เป็น path ของโมเดล (Dockerfile จัดเตรียมและตรวจ SHA-256 ของโมเดลไว้ให้แล้ว)
 
 ### การแปล (ตัวเลือก)
 
@@ -109,13 +109,15 @@ docker compose up --build
 | Image Watermark | Local | ข้อความ ขนาด สี ตำแหน่ง ความทึบ |
 | Grayscale Image | Local | เฉดเทา |
 | Remove Metadata | Local | สร้างภาพจากพิกเซลใหม่ ไม่คัดลอก EXIF/GPS เดิม |
+| Image Background Remover | Server | ใช้โมเดล Silueta ONNX บน CPU; เลือกพื้นหลังโปร่งใสหรือสีทึบ และส่งออก PNG |
 | Advanced Image Converter | Server | รับ HEIC/HEIF/TIFF/ICO และไฟล์ภาพทั่วไป; ส่งออก JPG/PNG/WebP/BMP/TIFF/GIF/ICO |
 
-- Local ใหม่ใช้ Canvas/createImageBitmap และ ZIP STORE ที่เขียนไว้ในโปรเจกต์ ไม่มี CDN หรือการส่งไฟล์ภาพไป Backend; รองรับการเลือกหลายไฟล์สูงสุด 30 ไฟล์ (ยกเว้น Crop และ Advanced ครั้งละ 1 ไฟล์) และดาวน์โหลด ZIP อัตโนมัติเมื่อมีหลายไฟล์
+- เครื่องมือภาพ Local ใช้ Canvas/createImageBitmap และ ZIP STORE ที่เขียนไว้ในโปรเจกต์ ไม่มี CDN หรือการส่งไฟล์ภาพไป Backend; รองรับการเลือกหลายไฟล์สูงสุด 30 ไฟล์ (ยกเว้น Crop และ Advanced ครั้งละ 1 ไฟล์) และดาวน์โหลด ZIP อัตโนมัติเมื่อมีหลายไฟล์
+- Image Background Remover ทำงานบน Backend ที่ผู้ใช้กำหนดและขอความยินยอมก่อนอัปโหลดภาพ ใช้ Silueta ONNX บน CPU; จำกัดด้านภาพที่ใช้ประมวลผลไว้ที่ 4,096 px และคง alpha เดิมของภาพไว้เมื่อสร้าง mask
 - จำกัดขนาดไฟล์รวม 100 MB, ภาพแต่ละด้านไม่เกิน 12,000 px และไม่เกิน 30 MP, ผลลัพธ์ภาพรวมไม่เกิน 150 MB; หน่วยความจำเบราว์เซอร์อาจจำกัดต่ำกว่านี้
 - GIF/AVIF เคลื่อนไหวและ TIFF หลายหน้าใช้เฉพาะภาพแรก; การอ่าน AVIF/BMP/GIF ขึ้นกับเบราว์เซอร์; ไม่รองรับการสร้างภาพเคลื่อนไหวหรือส่งออก HEIC; HEIC/HEIF ต้องติดตั้ง pillow-heif ใน Backend (รวมใน requirements.txt แล้ว)
 - JPEG/BMP ไม่รองรับความโปร่งใส ระบบจะเติมพื้นหลังตามสีที่เลือก; PNG/WebP รองรับ alpha; การเข้ารหัสใหม่อาจเปลี่ยนสี โปรไฟล์สี หรือความละเอียด DPI; ไม่รับประกันว่าไฟล์จะเล็กลงทุกครั้ง
-- ยังไม่มี AI ลบพื้นหลัง, OCR ภาพโดยตรง หรือการครอปแบบลากกรอบ; การลบ metadata ไม่ได้ลบข้อความหรือข้อมูลส่วนบุคคลที่มองเห็นอยู่ในภาพ
+- ยังไม่มี OCR ภาพโดยตรงหรือการครอปแบบลากกรอบ; การลบ metadata ไม่ได้ลบข้อความหรือข้อมูลส่วนบุคคลที่มองเห็นอยู่ในภาพ
 
 ## 4. โครงสร้างและเทคโนโลยี
 
@@ -123,13 +125,14 @@ docker compose up --build
 index.html                    หน้าเว็บและ workspace
 privacy.html                  ข้อมูล privacy
 assets/style.css              responsive UI
-assets/tools.js               48 tool definitions
+assets/tools.js               49 tool definitions
 assets/app.js                 router, search, options, upload/download
 assets/local.js               PDF processing (browser)
 assets/images.js              Native Canvas, BMP encoder, ZIP, image processing
 assets/logo.svg               โลโก้ที่สร้างใหม่
 backend/main.py               FastAPI + processing engine
 backend/images.py             Pillow / HEIF conversion
+backend/background.py         Silueta ONNX background removal
 Dockerfile / compose.yaml     ตัวอย่าง self-host
 requirements.txt              Python dependencies
 .github/workflows/pages.yml   GitHub Pages deployment
@@ -137,7 +140,7 @@ requirements.txt              Python dependencies
  tests/                       smoke tests
 ```
 
-Frontend: HTML/CSS/ES modules, pdf-lib 1.17.1, PDF.js 4.10.38, JSZip 3.10.1 ผ่าน jsDelivr (ครั้งแรกต้องเข้าถึง CDN) Backend: FastAPI, PyMuPDF, LibreOffice, Tesseract, Ghostscript, WeasyPrint, python-docx, openpyxl, python-pptx, Pillow, pillow-heif.
+Frontend: HTML/CSS/ES modules, pdf-lib 1.17.1, PDF.js 4.10.38, JSZip 3.10.1 ผ่าน jsDelivr (ครั้งแรกต้องเข้าถึง CDN) Backend: FastAPI, PyMuPDF, LibreOffice, Tesseract, Ghostscript, WeasyPrint, python-docx, openpyxl, python-pptx, Pillow, pillow-heif, NumPy, ONNX Runtime.
 
 API: `GET /api/health` และ `POST /api/process/{tool}` แบบ multipart: `files` (ไฟล์เดียว), `options` (JSON string) ส่งผลลัพธ์เป็น attachment
 
