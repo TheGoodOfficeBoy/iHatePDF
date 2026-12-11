@@ -4,10 +4,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends libreoffice-wri
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --system --uid 10001 --no-create-home pdfuser
-# silueta (default, fits smaller servers) or isnet-general-use (better, needs about 2 GB RAM)
-ARG BG_MODEL_NAME=silueta
+# u2netp (default, lowest memory), silueta (better masks), or isnet-general-use (needs about 2 GB RAM)
+ARG BG_MODEL_NAME=u2netp
 ENV BG_MODEL=/app/models/${BG_MODEL_NAME}.onnx
-RUN python -c "import urllib.request,hashlib,os; n=os.environ['BG_MODEL_NAME']; h={'silueta':'75da6c8d2f8096ec743d071951be73b4a8bc7b3e51d9a6625d63644f90ffeedb','isnet-general-use':'60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a'}[n]; os.makedirs('models'); p=os.environ['BG_MODEL']; urllib.request.urlretrieve('https://github.com/danielgatis/rembg/releases/download/v0.0.0/'+n+'.onnx',p); assert hashlib.sha256(open(p,'rb').read()).hexdigest()==h"
+RUN python -c "import urllib.request,hashlib,os; n=os.environ['BG_MODEL_NAME']; h={'u2netp':'309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8','silueta':'75da6c8d2f8096ec743d071951be73b4a8bc7b3e51d9a6625d63644f90ffeedb','isnet-general-use':'60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a'}[n]; os.makedirs('models'); p=os.environ['BG_MODEL']; urllib.request.urlretrieve('https://github.com/danielgatis/rembg/releases/download/v0.0.0/'+n+'.onnx',p); assert hashlib.sha256(open(p,'rb').read()).hexdigest()==h"
 COPY index.html privacy.html ./
 COPY assets ./assets
 COPY backend ./backend
