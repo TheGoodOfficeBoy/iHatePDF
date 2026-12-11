@@ -23,9 +23,10 @@ lock=threading.BoundedSemaphore(2)
 
 @app.get('/api/health')
 def health():
-    return {'service':'iHatePDF','version':'2.0.0','translation':bool(os.getenv('TRANSLATE_URL')),'tools':sorted(SERVICES)}
+    return {'service':'iHatePDF','version':'2.0.0','translation':bool(translate_url()),'tools':sorted(SERVICES)}
 
 def fail(msg): raise ValueError(msg)
+def translate_url(): return os.getenv('TRANSLATE_URL') or 'https://ihatepdf-translate.onrender.com'
 def optstr(o,key,default='',limit=1000):
     value=o.get(key,default)
     if not isinstance(value,str) or len(value)>limit: fail(f'Invalid option: {key}')
@@ -164,8 +165,7 @@ def summary(text,count):
 
 def translate(text,o):
     import httpx
-    url=os.getenv('TRANSLATE_URL')
-    if not url: fail('Translation is not configured. Set TRANSLATE_URL on the backend.')
+    url=translate_url()
     source=optstr(o,'source','auto',10);target=optstr(o,'target','th',10)
     if source not in {'auto','en','th','zh'} or target not in {'th','en','zh','ja'}: fail('Unsupported language')
     if len(text)>20000: fail('Translation limited to 20,000 extracted characters per task')
