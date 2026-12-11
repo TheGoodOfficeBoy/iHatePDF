@@ -1,4 +1,4 @@
-"""Background removal with the Silueta (U2-Net family) ONNX model on CPU."""
+"""Background removal with a Silueta or ISNet ONNX model on CPU."""
 import io, os
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +14,23 @@ def session():
     opts=ort.SessionOptions();opts.intra_op_num_threads=1;opts.enable_cpu_mem_arena=False
     return ort.InferenceSession(str(MODEL),opts,providers=['CPUExecutionProvider'])
 
+# Confidence levels: LOW and below is background, HIGH and above is solid.
+LOW,SEED,HIGH=0.15,0.6,0.85
+
+def refine_mask(y):
+    """Drop weak regions not connected to a confident one; keep soft edges."""
+    import numpy as np
+    weak=y>LOW;keep=y>=SEED
+    while True:
+        grown=keep.copy()
+        grown[1:]|=keep[:-1];grown[:-1]|=keep[1:]
+        side=grown.copy()
+        side[:,1:]|=grown[:,:-1];side[:,:-1]|=grown[:,1:]
+        side&=weak;side|=keep
+        if np.array_equal(side,keep): break
+        keep=side
+    return (np.clip((y-LOW)/(HIGH-LOW),0,1)*keep).astype(np.float32)
+
 def remove_background(data,o):
     import numpy as np
     mode=o.get('mode','transparent');color=o.get('background','#ffffff')
@@ -25,13 +42,20 @@ def remove_background(data,o):
         if source.width*source.height>30_000_000 or max(source.size)>12000: raise ValueError('Image dimensions too large')
         im=ImageOps.exif_transpose(source).convert('RGBA')
     im.thumbnail((MAX_SIDE,MAX_SIDE),Image.Resampling.LANCZOS);im.info.clear()
-    x=np.asarray(im.convert('RGB').resize((320,320),Image.Resampling.LANCZOS),dtype=np.float32)
+    # ISNet and the U2-Net family (Silueta) need different input size and scaling.
+    isnet=MODEL.name.startswith('isnet')
+    side=1024 if isnet else 320
+    mean,std=((0.5,)*3,(1.0,)*3) if isnet else ((0.485,0.456,0.406),(0.229,0.224,0.225))
+    model_image=im.convert('RGB').resize((side,side),Image.Resampling.LANCZOS)
+    x=np.asarray(model_image,dtype=np.float32)
     x/=max(float(x.max()),1.0)
-    x=(x-np.array([0.485,0.456,0.406],np.float32))/np.array([0.229,0.224,0.225],np.float32)
+    x=(x-np.array(mean,np.float32))/np.array(std,np.float32)
     model=session()
     y=model.run(None,{model.get_inputs()[0].name:x.transpose(2,0,1)[None]})[0][0,0]
     y=(y-y.min())/max(float(y.max()-y.min()),1e-6)
-    mask=Image.fromarray((y*255).astype(np.uint8)).resize(im.size,Image.Resampling.LANCZOS)
+    alpha=refine_mask(y)
+    mask=Image.fromarray(alpha).resize(im.size,Image.Resampling.BILINEAR)
+    mask=Image.fromarray(np.rint(np.asarray(mask)*255).clip(0,255).astype(np.uint8))
     # Keep transparency that the source already had.
     from PIL import ImageChops
     im.putalpha(ImageChops.multiply(im.getchannel('A'),mask))
