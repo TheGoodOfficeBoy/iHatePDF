@@ -72,3 +72,37 @@ def test_image_formats():
         result=ok(post('image-advanced',b.getvalue(),{'format':fmt},name='input.png'))
         with Image.open(io.BytesIO(result)) as out: assert out.format==expected and out.size==(40,20)
     assert post('image-advanced',b.getvalue(),{'format':'bad'},name='input.png').status_code==400
+
+def test_image_background_remover_preserves_source_alpha(monkeypatch):
+    import numpy as np
+    from PIL import Image
+    from types import SimpleNamespace
+
+    class Model:
+        def get_inputs(self): return [SimpleNamespace(name='image')]
+        def run(self,*args): return [np.array([[[[0,0],[1,1]]]],dtype=np.float32)]
+
+    monkeypatch.setattr('backend.background.session',lambda:Model())
+    source=Image.new('RGBA',(2,2),(200,30,20,128));stream=io.BytesIO();source.save(stream,format='PNG')
+    result=ok(post('image-remove-bg',stream.getvalue(),{'mode':'transparent'},name='input.png'))
+    with Image.open(io.BytesIO(result)) as out:
+        assert out.format=='PNG' and out.mode=='RGBA' and out.size==(2,2)
+        assert out.getchannel('A').getpixel((0,0))==0
+        assert out.getchannel('A').getpixel((1,0))==128
+
+def test_image_background_remover_color_mode_and_validation(monkeypatch):
+    import numpy as np
+    from PIL import Image
+    from types import SimpleNamespace
+
+    class Model:
+        def get_inputs(self): return [SimpleNamespace(name='image')]
+        def run(self,*args): return [np.array([[[[0,0],[1,1]]]],dtype=np.float32)]
+
+    monkeypatch.setattr('backend.background.session',lambda:Model())
+    source=Image.new('RGB',(2,2),(200,30,20));stream=io.BytesIO();source.save(stream,format='PNG')
+    result=ok(post('image-remove-bg',stream.getvalue(),{'mode':'color','background':'#123456'},name='input.png'))
+    with Image.open(io.BytesIO(result)) as out:
+        assert out.format=='PNG' and out.mode=='RGB'
+        assert out.getpixel((0,0))==(18,52,86)
+    assert post('image-remove-bg',stream.getvalue(),{'mode':'invalid'},name='input.png').status_code==400
