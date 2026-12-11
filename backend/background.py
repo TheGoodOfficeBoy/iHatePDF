@@ -1,10 +1,10 @@
-"""Background removal with a Silueta or ISNet ONNX model on CPU."""
+"""Background removal with U2NetP, Silueta, or ISNet ONNX models on CPU."""
 import io, os
 from functools import lru_cache
 from pathlib import Path
 from PIL import Image, ImageOps, ImageColor
 
-MODEL=Path(os.getenv('BG_MODEL') or Path(__file__).resolve().parent.parent/'models'/'silueta.onnx')
+MODEL=Path(os.getenv('BG_MODEL') or Path(__file__).resolve().parent.parent/'models'/'u2netp.onnx')
 MAX_SIDE=4096  # limits memory use on small servers
 
 @lru_cache(maxsize=1)
