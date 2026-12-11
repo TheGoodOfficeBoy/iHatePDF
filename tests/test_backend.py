@@ -150,7 +150,7 @@ def test_image_background_remover_soft_edge_times_source_alpha(monkeypatch):
         assert abs(alpha.getpixel((1,0))-64)<=1
         assert alpha.getpixel((2,0))==128
 
-@pytest.mark.parametrize('name,side,low',[('silueta.onnx',320,-2.2),('isnet-general-use.onnx',1024,-0.51)])
+@pytest.mark.parametrize('name,side,low',[('u2netp.onnx',320,-2.2),('silueta.onnx',320,-2.2),('isnet-general-use.onnx',1024,-0.51)])
 def test_background_holes_stay_cut_and_thin_parts_survive(monkeypatch,name,side,low):
     import numpy as np
     from pathlib import Path
