@@ -88,7 +88,7 @@ def test_image_background_remover_preserves_source_alpha(monkeypatch):
     with Image.open(io.BytesIO(result)) as out:
         assert out.format=='PNG' and out.mode=='RGBA' and out.size==(2,2)
         assert out.getchannel('A').getpixel((0,0))==0
-        assert out.getchannel('A').getpixel((1,0))==128
+        assert out.getchannel('A').getpixel((0,1))==128
 
 def test_image_background_remover_color_mode_and_validation(monkeypatch):
     import numpy as np
@@ -106,3 +106,75 @@ def test_image_background_remover_color_mode_and_validation(monkeypatch):
         assert out.format=='PNG' and out.mode=='RGB'
         assert out.getpixel((0,0))==(18,52,86)
     assert post('image-remove-bg',stream.getvalue(),{'mode':'invalid'},name='input.png').status_code==400
+
+def test_mask_removes_low_confidence_and_isolated_patches():
+    import numpy as np
+    from backend.background import refine_mask
+    y=np.zeros((12,12),np.float32)
+    y[2:6,2:6]=1
+    y[6,2:6]=0.1
+    y[9:11,8:11]=0.4
+    alpha=refine_mask(y)
+    assert np.all(alpha[2:6,2:6]==1)
+    assert not alpha[6:].any()
+
+def test_mask_keeps_thin_parts_and_soft_edges():
+    import numpy as np
+    from backend.background import refine_mask
+    y=np.zeros((40,40),np.float32)
+    y[2:8,2:8]=1
+    y[8:38,3]=0.3
+    for i in range(1,10): y[7+i,7+i]=0.4
+    y[3,8:11]=[0.75,0.5,0.25]
+    alpha=refine_mask(y)
+    assert np.all(alpha[8:38,3]>0.15)
+    assert all(alpha[7+i,7+i]>0 for i in range(1,10))
+    assert 1>alpha[3,8]>alpha[3,9]>alpha[3,10]>0
+
+def test_image_background_remover_soft_edge_times_source_alpha(monkeypatch):
+    import numpy as np
+    from PIL import Image
+    from types import SimpleNamespace
+
+    y=np.array([[0,0.5,1,1]]*4,dtype=np.float32)
+
+    class Model:
+        def get_inputs(self): return [SimpleNamespace(name='image')]
+        def run(self,*args): return [y[None,None]]
+
+    monkeypatch.setattr('backend.background.session',lambda:Model())
+    source=Image.new('RGBA',(4,4),(200,30,20,128));stream=io.BytesIO();source.save(stream,format='PNG')
+    with Image.open(io.BytesIO(ok(post('image-remove-bg',stream.getvalue(),name='input.png')))) as out:
+        alpha=out.getchannel('A')
+        assert alpha.getpixel((0,0))==0
+        assert abs(alpha.getpixel((1,0))-64)<=1
+        assert alpha.getpixel((2,0))==128
+
+@pytest.mark.parametrize('name,side,low',[('silueta.onnx',320,-2.2),('isnet-general-use.onnx',1024,-0.51)])
+def test_background_holes_stay_cut_and_thin_parts_survive(monkeypatch,name,side,low):
+    import numpy as np
+    from pathlib import Path
+    from PIL import Image
+    from types import SimpleNamespace
+    y=np.zeros((side,side),np.float32)
+    q=side//8
+    y[q:4*q,q:6*q]=1
+    y[2*q:3*q,2*q:3*q]=0
+    y[4*q:7*q,q:q+3]=0.4
+
+    class Model:
+        def get_inputs(self): return [SimpleNamespace(name='image')]
+        def run(self,_,feed):
+            x=feed['image']
+            assert x.shape==(1,3,side,side) and abs(x[0,0].min()-low)<0.1
+            return [y[None,None]]
+
+    monkeypatch.setattr('backend.background.session',lambda:Model())
+    monkeypatch.setattr('backend.background.MODEL',Path(name))
+    source=Image.new('RGB',(side,side),(0,0,0));source.putpixel((0,0),(255,255,255))
+    stream=io.BytesIO();source.save(stream,format='PNG')
+    with Image.open(io.BytesIO(ok(post('image-remove-bg',stream.getvalue(),name='input.png')))) as out:
+        alpha=np.asarray(out.getchannel('A'))
+    assert not alpha[2*q+2:3*q-2,2*q+2:3*q-2].any()
+    assert np.all(alpha[q+2:2*q-2,q+2:6*q-2]==255)
+    assert np.all(alpha[4*q+2:7*q-2,q+1]>60)
