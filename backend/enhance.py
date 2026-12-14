@@ -22,7 +22,6 @@ MODELS_DIR = Path(__file__).resolve().parent.parent / 'models'
 SR_ANIME_MODEL = Path(os.getenv('SR_ANIME_MODEL') or MODELS_DIR / 'realesr-animevideov3.onnx')
 SR_GENERAL_MODEL = Path(os.getenv('SR_GENERAL_MODEL') or MODELS_DIR / 'realesr-general-x4v3.onnx')
 SR_PRO_ANIME_MODEL = Path(os.getenv('SR_PRO_ANIME_MODEL') or MODELS_DIR / 'RealESRGAN_x4plus_anime_6B.onnx')
-SR_PRO_PHOTO_MODEL = Path(os.getenv('SR_PRO_PHOTO_MODEL') or MODELS_DIR / 'Real-ESRGAN_x2plus.onnx')
 
 FORMATS = {
     'jpg': ('JPEG', 'image/jpeg'),
@@ -45,7 +44,7 @@ def is_host_pro() -> bool:
 
 def available_sr_models() -> list[str]:
     found = []
-    for p in (SR_PRO_ANIME_MODEL, SR_PRO_PHOTO_MODEL, SR_ANIME_MODEL, SR_GENERAL_MODEL):
+    for p in (SR_PRO_ANIME_MODEL, SR_GENERAL_MODEL, SR_ANIME_MODEL):
         if p.exists():
             found.append(p.name)
     return found
@@ -54,9 +53,9 @@ def available_sr_models() -> list[str]:
 def _sr_model_path(preset: str) -> Path | None:
     if is_host_pro():
         candidates = (
-            (SR_PRO_ANIME_MODEL, SR_ANIME_MODEL, SR_PRO_PHOTO_MODEL, SR_GENERAL_MODEL)
+            (SR_PRO_ANIME_MODEL, SR_ANIME_MODEL, SR_GENERAL_MODEL)
             if preset in {'anime', 'document'}
-            else (SR_PRO_PHOTO_MODEL, SR_GENERAL_MODEL, SR_PRO_ANIME_MODEL, SR_ANIME_MODEL)
+            else (SR_GENERAL_MODEL, SR_PRO_ANIME_MODEL, SR_ANIME_MODEL)
         )
     else:
         candidates = (
