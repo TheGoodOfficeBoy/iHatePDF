@@ -11,6 +11,10 @@ RUN python -c "import urllib.request,hashlib,os; n=os.environ['BG_MODEL_NAME']; 
 # Lightweight Real-ESRGAN v3 ONNX models for 2x / 4K AI Super-Resolution (2.4 MB + 4.7 MB, ~55 MB tiled RAM)
 ENV SR_ANIME_MODEL=/app/models/realesr-animevideov3.onnx SR_GENERAL_MODEL=/app/models/realesr-general-x4v3.onnx
 RUN python -c "import urllib.request,hashlib,os; os.makedirs('models',exist_ok=True); items=[('models/realesr-animevideov3.onnx','https://huggingface.co/tidus2102/Real-ESRGAN/resolve/main/RealESR-AnimeVideo-v3_x4.onnx?download=true','00ece3ac21c43ee31459216b5174b2cea0c5325044c5142aeb840f4890e175ff'),('models/realesr-general-x4v3.onnx','https://huggingface.co/Heliosoph/realesrgan-onnx/resolve/main/realesr-general-x4v3.onnx?download=true','09b757accd747d7e423c1d352b3e8f23e77cc5742d04bae958d4eb8082b76fa4')]; [urllib.request.urlretrieve(u,p) for p,u,_ in items]; assert all(hashlib.sha256(open(p,'rb').read()).hexdigest()==h for p,_,h in items)"
+# Optional Heavy Pro RRDBNet models for Local Host Docker (build with --build-arg ENHANCE_TIER=pro)
+ARG ENHANCE_TIER=lite
+ENV SR_PRO_ANIME_MODEL=/app/models/RealESRGAN_x4plus_anime_6B.onnx SR_PRO_PHOTO_MODEL=/app/models/Real-ESRGAN_x2plus.onnx
+RUN if [ "$ENHANCE_TIER" = "pro" ]; then python -c "import urllib.request,hashlib; items=[('models/RealESRGAN_x4plus_anime_6B.onnx','https://huggingface.co/deepghs/imgutils-models/resolve/main/real_esrgan/RealESRGAN_x4plus_anime_6B.onnx','2648cab4c4343541c1aa291c6754e9e8edbe7a813fffc2a677423dd12cb6b7f7'),('models/Real-ESRGAN_x2plus.onnx','https://huggingface.co/tidus2102/Real-ESRGAN/resolve/main/Real-ESRGAN_x2plus.onnx?download=true','735f42fd172779c9776606298b9f744d9d488f8aa1fe90fe6c6470186020a754')]; [urllib.request.urlretrieve(u,p) for p,u,_ in items]; assert all(hashlib.sha256(open(p,'rb').read()).hexdigest()==h for p,_,h in items)"; fi
 COPY index.html privacy.html ./
 COPY assets ./assets
 COPY backend ./backend

@@ -1,6 +1,6 @@
-"""Memory-bounded image enhancement & Real-ESRGAN v3 ONNX 4K super-resolution for Render/CPU."""
+"""Memory-bounded & Host-Pro AI image enhancement (Real-ESRGAN ONNX + Studio Perceptual Grading)."""
 from __future__ import annotations
-import io, os
+import io, json, os
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
@@ -9,16 +9,20 @@ from PIL import Image, ImageFilter, ImageOps
 Image.MAX_IMAGE_PIXELS = 30_000_000
 MAX_SIDE = 4096
 MAX_4K_SIDE = 3840
-MAX_WORK_PIXELS = 8_500_000  # Supports full UHD 4K (3840x2160 = 8.29 MP) safely inside 512 MB RAM.
-# Tuned from live Render Free Tier (~0.1 vCPU) benchmarks so every mode completes in ~20-50s with zero timeouts.
+MAX_WORK_PIXELS = 8_500_000  # Supports full UHD 4K (3840x2160 = 8.29 MP).
+
+# Render Free Tier (~0.1 vCPU) safe input caps vs Local Host Pro (multi-core Docker) full-power caps.
 AI_INPUT_CAPS = {
     'anime': {'1': 140_000, '2': 180_000, '1080p': 140_000, '2k': 200_000, '4k': 260_000},
     'general': {'1': 100_000, '2': 130_000, '1080p': 100_000, '2k': 140_000, '4k': 175_000},
 }
+HOST_PRO_INPUT_CAP = 2_400_000
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / 'models'
 SR_ANIME_MODEL = Path(os.getenv('SR_ANIME_MODEL') or MODELS_DIR / 'realesr-animevideov3.onnx')
 SR_GENERAL_MODEL = Path(os.getenv('SR_GENERAL_MODEL') or MODELS_DIR / 'realesr-general-x4v3.onnx')
+SR_PRO_ANIME_MODEL = Path(os.getenv('SR_PRO_ANIME_MODEL') or MODELS_DIR / 'RealESRGAN_x4plus_anime_6B.onnx')
+SR_PRO_PHOTO_MODEL = Path(os.getenv('SR_PRO_PHOTO_MODEL') or MODELS_DIR / 'Real-ESRGAN_x2plus.onnx')
 
 FORMATS = {
     'jpg': ('JPEG', 'image/jpeg'),
@@ -26,86 +30,8 @@ FORMATS = {
     'webp': ('WEBP', 'image/webp'),
 }
 
-PRESETS = {
-    'auto': {
-        'wb': 0.40,
-        'shadow': 0.14,
-        'gamma': 1.0,
-        'contrast': 0.45,
-        'clarity': 0.14,
-        'vibrance': 0.18,
-        'sharp_radius': 1.2,
-        'sharp_percent': 110,
-        'sharp_threshold': 3,
-        'whiten_bg': 0.0,
-        'line_boost': 0.0,
-    },
-    'photo': {
-        'wb': 0.50,
-        'shadow': 0.20,
-        'gamma': 1.03,
-        'contrast': 0.65,
-        'clarity': 0.22,
-        'vibrance': 0.28,
-        'sharp_radius': 1.4,
-        'sharp_percent': 135,
-        'sharp_threshold': 3,
-        'whiten_bg': 0.0,
-        'line_boost': 0.0,
-    },
-    'anime': {
-        'wb': 0.0,
-        'shadow': 0.04,
-        'gamma': 1.0,
-        'contrast': 0.22,
-        'clarity': 0.0,
-        'vibrance': 0.14,
-        'sharp_radius': 1.1,
-        'sharp_percent': 140,
-        'sharp_threshold': 2,
-        'whiten_bg': 0.0,
-        'line_boost': 0.28,
-    },
-    'portrait': {
-        'wb': 0.28,
-        'shadow': 0.20,
-        'gamma': 1.04,
-        'contrast': 0.35,
-        'clarity': 0.08,
-        'vibrance': 0.14,
-        'sharp_radius': 1.0,
-        'sharp_percent': 75,
-        'sharp_threshold': 5,
-        'whiten_bg': 0.0,
-        'line_boost': 0.0,
-    },
-    'document': {
-        'wb': 0.70,
-        'shadow': 0.05,
-        'gamma': 1.0,
-        'contrast': 0.90,
-        'clarity': 0.28,
-        'vibrance': 0.0,
-        'sharp_radius': 1.3,
-        'sharp_percent': 165,
-        'sharp_threshold': 2,
-        'whiten_bg': 0.45,
-        'line_boost': 0.22,
-    },
-    'lowlight': {
-        'wb': 0.35,
-        'shadow': 0.45,
-        'gamma': 1.28,
-        'contrast': 0.50,
-        'clarity': 0.14,
-        'vibrance': 0.20,
-        'sharp_radius': 1.1,
-        'sharp_percent': 95,
-        'sharp_threshold': 4,
-        'whiten_bg': 0.0,
-        'line_boost': 0.0,
-    },
-}
+PROFILES_PATH = Path(__file__).resolve().parent / 'enhance_profiles.json'
+PRESETS = json.loads(PROFILES_PATH.read_text(encoding='utf-8'))
 
 STRENGTHS = {'light': 0.6, 'medium': 1.0, 'strong': 1.35}
 DENOISE_LEVELS = {'off', 'auto', 'strong'}
@@ -113,42 +39,83 @@ UPSCALE_MODES = {'1', '2', '1080p', '2k', '4k'}
 RESOLUTION_SIDES = {'1080p': 1920, '2k': 2560, '4k': 3840}
 
 
+def is_host_pro() -> bool:
+    return os.getenv('HOST_PRO', '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+def available_sr_models() -> list[str]:
+    found = []
+    for p in (SR_PRO_ANIME_MODEL, SR_PRO_PHOTO_MODEL, SR_ANIME_MODEL, SR_GENERAL_MODEL):
+        if p.exists():
+            found.append(p.name)
+    return found
+
+
 def _sr_model_path(preset: str) -> Path | None:
-    preferred = SR_ANIME_MODEL if preset == 'anime' else SR_GENERAL_MODEL
-    fallback = SR_GENERAL_MODEL if preset == 'anime' else SR_ANIME_MODEL
-    if preferred.exists():
-        return preferred
-    if fallback.exists():
-        return fallback
+    if is_host_pro():
+        candidates = (
+            (SR_PRO_ANIME_MODEL, SR_ANIME_MODEL, SR_PRO_PHOTO_MODEL, SR_GENERAL_MODEL)
+            if preset in {'anime', 'document'}
+            else (SR_PRO_PHOTO_MODEL, SR_GENERAL_MODEL, SR_PRO_ANIME_MODEL, SR_ANIME_MODEL)
+        )
+    else:
+        candidates = (
+            (SR_ANIME_MODEL, SR_GENERAL_MODEL)
+            if preset in {'anime', 'document'}
+            else (SR_GENERAL_MODEL, SR_ANIME_MODEL)
+        )
+    for p in candidates:
+        if p.exists():
+            return p
     return None
 
 
 @lru_cache(maxsize=1)
 def sr_session(model_path: str):
-    """Keep at most one SR ONNX session resident to stay well inside 512 MB RAM on Render."""
+    """Keep at most one SR ONNX session resident; scale threads cleanly for Host Pro vs Render."""
     import onnxruntime as ort
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 2
-    opts.inter_op_num_threads = 1
-    opts.enable_cpu_mem_arena = False
+    if is_host_pro():
+        threads = int(os.getenv('SR_THREADS') or min(12, max(2, (os.cpu_count() or 4) // 2)))
+        opts.intra_op_num_threads = threads
+        opts.inter_op_num_threads = 2
+        opts.enable_cpu_mem_arena = True
+    else:
+        opts.intra_op_num_threads = 2
+        opts.inter_op_num_threads = 1
+        opts.enable_cpu_mem_arena = False
     return ort.InferenceSession(model_path, opts, providers=['CPUExecutionProvider'])
 
 
-def _run_ai_sr(im: Image.Image, model_path: Path, tile: int = 256, pad: int = 8, progress=None) -> Image.Image:
-    """Tiled 4x Real-ESRGAN v3 ONNX inference (~60 MB peak Python RAM at 4K) with per-tile progress."""
+def _detect_model_scale(sess, inp_name: str, use_fp16: bool, model_name: str) -> int:
+    lower = model_name.lower()
+    if 'x2plus' in lower or '_x2' in lower:
+        return 2
+    if 'x4' in lower or 'animevideov3' in lower:
+        return 4
+    probe = np.zeros((1, 3, 16, 16), dtype=np.float16 if use_fp16 else np.float32)
+    out = sess.run(None, {inp_name: probe})[0]
+    return max(1, int(out.shape[2] // 16))
+
+
+def _run_ai_sr(im: Image.Image, model_path: Path, tile: int | None = None, pad: int = 8, progress=None) -> Image.Image:
+    """Tiled Real-ESRGAN ONNX inference with automatic 2x/4x scale support and per-tile progress."""
     sess = sr_session(str(model_path))
     inp = sess.get_inputs()[0]
     use_fp16 = 'float16' in getattr(inp, 'type', 'tensor(float)')
+    scale = _detect_model_scale(sess, inp.name, use_fp16, model_path.name)
 
+    if tile is None:
+        tile = 320 if is_host_pro() else 256
     arr = np.asarray(im, dtype=np.float32) / 255.0
     h, w, _ = arr.shape
-    scale = 4
     out = np.empty((h * scale, w * scale, 3), dtype=np.uint8)
 
     ys = list(range(0, h, tile))
     xs = list(range(0, w, tile))
     total = len(ys) * len(xs)
     done = 0
+    label = 'Host Pro AI' if is_host_pro() else 'AI'
 
     for y0 in ys:
         y1 = min(h, y0 + tile)
@@ -176,7 +143,7 @@ def _run_ai_sr(im: Image.Image, model_path: Path, tile: int = 256, pad: int = 8,
             done += 1
             if progress:
                 pct = 15 + int(75 * done / max(1, total))
-                progress(pct, f'AI กำลังเพิ่มความคมชัด ({done}/{total} ส่วน)…')
+                progress(pct, f'{label} กำลังเพิ่มความคมชัด ({done}/{total} ส่วน)…')
 
     return Image.fromarray(out)
 
@@ -255,42 +222,111 @@ def _auto_white_balance(rgb: np.ndarray, weight: float) -> np.ndarray:
     return np.clip(rgb * gains[None, None, :], 0.0, 1.0)
 
 
+def _luminance_clahe(lum: np.ndarray, strength: float, grid: int = 4, clip_limit: float = 2.2) -> np.ndarray:
+    """Fast pure-NumPy CLAHE on luminance for studio-grade local contrast & lighting depth."""
+    if strength <= 0 or min(lum.shape) < 32:
+        return lum
+    h, w = lum.shape
+    u8 = np.rint(np.clip(lum, 0.0, 1.0) * 255.0).astype(np.uint8)
+    gh, gw = min(grid, max(1, h // 16)), min(grid, max(1, w // 16))
+    luts = np.zeros((gh, gw, 256), dtype=np.float32)
+    ys = np.linspace(0, h, gh + 1, dtype=int)
+    xs = np.linspace(0, w, gw + 1, dtype=int)
+
+    for gy in range(gh):
+        for gx in range(gw):
+            patch = u8[ys[gy]:ys[gy + 1], xs[gx]:xs[gx + 1]]
+            hist = np.bincount(patch.ravel(), minlength=256).astype(np.float32)
+            limit = max(1.0, clip_limit * (patch.size / 256.0))
+            excess = np.maximum(hist - limit, 0.0).sum()
+            hist = np.minimum(hist, limit) + excess / 256.0
+            cdf = np.cumsum(hist)
+            cdf = (cdf - cdf[0]) / max(1e-5, cdf[-1] - cdf[0])
+            luts[gy, gx] = cdf
+
+    # Bilinear interpolation across tile centers
+    cy = np.linspace(0.5 / gh, 1.0 - 0.5 / gh, gh)
+    cx = np.linspace(0.5 / gw, 1.0 - 0.5 / gw, gw)
+    py = np.linspace(0.0, 1.0, h, dtype=np.float32)
+    px = np.linspace(0.0, 1.0, w, dtype=np.float32)
+
+    if gh == 1:
+        y0 = y1 = np.zeros(h, dtype=int)
+        wy = np.zeros(h, dtype=np.float32)
+    else:
+        y_pos = np.clip((py - cy[0]) / max(1e-6, cy[-1] - cy[0]) * (gh - 1), 0.0, gh - 1.0001)
+        y0 = y_pos.astype(int)
+        y1 = np.minimum(gh - 1, y0 + 1)
+        wy = y_pos - y0
+
+    if gw == 1:
+        x0 = x1 = np.zeros(w, dtype=int)
+        wx = np.zeros(w, dtype=np.float32)
+    else:
+        x_pos = np.clip((px - cx[0]) / max(1e-6, cx[-1] - cx[0]) * (gw - 1), 0.0, gw - 1.0001)
+        x0 = x_pos.astype(int)
+        x1 = np.minimum(gw - 1, x0 + 1)
+        wx = x_pos - x0
+
+    v00 = luts[y0[:, None], x0[None, :], u8]
+    v01 = luts[y0[:, None], x1[None, :], u8]
+    v10 = luts[y1[:, None], x0[None, :], u8]
+    v11 = luts[y1[:, None], x1[None, :], u8]
+    top = v00 * (1.0 - wx[None, :]) + v01 * wx[None, :]
+    bot = v10 * (1.0 - wx[None, :]) + v11 * wx[None, :]
+    eq = top * (1.0 - wy[:, None]) + bot * wy[:, None]
+    blend = min(0.55, strength)
+    return np.clip(lum * (1.0 - blend) + eq * blend, 0.0, 1.0)
+
+
 def _enhance_tone_and_color(im: Image.Image, cfg: dict, factor: float) -> Image.Image:
     rgb = np.asarray(im, dtype=np.float32) / 255.0
 
     # 1. Neutral-zone auto white balance
-    rgb = _auto_white_balance(rgb, cfg['wb'] * min(factor, 1.15))
+    rgb = _auto_white_balance(rgb, cfg.get('wb', 0.0) * min(factor, 1.15))
 
-    # 2. Luminance-preserving tone curve
+    # 2. Luminance-preserving perceptual studio tone curve
     lum = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
     new_lum = lum.copy()
 
-    gamma = 1.0 + (cfg['gamma'] - 1.0) * factor
+    gamma = 1.0 + (cfg.get('gamma', 1.0) - 1.0) * factor
     if abs(gamma - 1.0) > 1e-3:
         new_lum = np.power(np.clip(new_lum, 0.0, 1.0), 1.0 / max(0.5, gamma))
 
-    shadow = min(0.75, cfg['shadow'] * factor)
+    # Shadow lift without blowing out highlights
+    shadow = min(0.75, cfg.get('shadow', 0.0) * factor)
     if shadow > 0:
         new_lum = np.clip(new_lum + shadow * ((1.0 - new_lum) ** 2) * new_lum, 0.0, 1.0)
 
-    contrast = min(1.0, cfg['contrast'] * factor)
+    # Filmic highlight roll-off (protects bright skin/sky detail like editorial studio grading)
+    rolloff = min(0.35, cfg.get('highlight_rolloff', 0.0) * factor)
+    if rolloff > 0:
+        hi_mask = np.clip((new_lum - 0.72) / 0.28, 0.0, 1.0)
+        new_lum = np.clip(new_lum - rolloff * (hi_mask ** 2) * (1.0 - new_lum * 0.65), 0.0, 1.0)
+
+    # Local adaptive contrast (CLAHE)
+    clahe_amt = cfg.get('clahe', 0.0) * min(factor, 1.2)
+    if clahe_amt > 0:
+        new_lum = _luminance_clahe(new_lum, clahe_amt)
+
+    contrast = min(1.0, cfg.get('contrast', 0.0) * factor)
     if contrast > 0:
         lo, hi = np.percentile(new_lum, (1.0, 99.0))
         if hi - lo > 0.05:
             stretched = np.clip((new_lum - lo) / (hi - lo), 0.0, 1.0)
-            new_lum = new_lum * (1.0 - contrast * 0.65) + stretched * (contrast * 0.65)
+            new_lum = new_lum * (1.0 - contrast * 0.55) + stretched * (contrast * 0.55)
 
     s_amt = min(0.35, 0.14 * contrast)
     if s_amt > 0:
         s_curve = new_lum - s_amt * np.sin(2.0 * np.pi * new_lum) / (2.0 * np.pi)
         new_lum = np.clip(s_curve, 0.0, 1.0)
 
-    whiten = min(0.7, cfg['whiten_bg'] * factor)
+    whiten = min(0.7, cfg.get('whiten_bg', 0.0) * factor)
     if whiten > 0:
         bright_mask = np.clip((new_lum - 0.72) / 0.28, 0.0, 1.0)
         new_lum = np.clip(new_lum + bright_mask * (1.0 - new_lum) * whiten, 0.0, 1.0)
 
-    clarity = min(0.5, cfg['clarity'] * factor)
+    clarity = min(0.5, cfg.get('clarity', 0.0) * factor)
     if clarity > 0 and min(im.size) >= 16:
         lum_img = Image.fromarray(np.rint(new_lum * 255.0).astype(np.uint8))
         blur_r = max(2.0, min(14.0, min(im.size) / 80.0))
@@ -305,15 +341,24 @@ def _enhance_tone_and_color(im: Image.Image, cfg: dict, factor: float) -> Image.
     if np.any(dark_lift > 0):
         rgb = np.clip(rgb + dark_lift[..., None], 0.0, 1.0)
 
-    # 3. Vibrance
-    vibrance = min(0.65, cfg['vibrance'] * factor)
+    # 3. Skin-protected vibrance + optional subtle studio warmth
+    vibrance = min(0.65, cfg.get('vibrance', 0.0) * factor)
     if vibrance > 0:
         cmax = rgb.max(axis=2)
         cmin = rgb.min(axis=2)
         sat = np.where(cmax > 1e-4, (cmax - cmin) / np.maximum(cmax, 1e-4), 0.0)
-        boost = 1.0 + vibrance * (1.0 - sat)
+        # Dampen saturation boost gently on skin-like warm hues (R > G > B) to keep portraits natural.
+        skin_mask = ((rgb[:, :, 0] > rgb[:, :, 1]) & (rgb[:, :, 1] > rgb[:, :, 2]) & (sat > 0.12) & (sat < 0.55)).astype(np.float32)
+        eff_vib = vibrance * (1.0 - 0.45 * skin_mask)
+        boost = 1.0 + eff_vib * (1.0 - sat)
         gray = (0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2])[..., None]
         rgb = np.clip(gray + (rgb - gray) * boost[..., None], 0.0, 1.0)
+
+    warmth = min(0.08, cfg.get('warmth', 0.0) * factor)
+    if warmth > 0:
+        mid_mask = 4.0 * new_lum * (1.0 - new_lum)  # Peaks in midtones, zero in pure black/white
+        rgb[:, :, 0] = np.clip(rgb[:, :, 0] + warmth * mid_mask * 0.5, 0.0, 1.0)
+        rgb[:, :, 2] = np.clip(rgb[:, :, 2] - warmth * mid_mask * 0.35, 0.0, 1.0)
 
     return Image.fromarray(np.rint(rgb * 255.0).astype(np.uint8))
 
@@ -451,11 +496,11 @@ def enhance_image(data: bytes, ext: str, o: dict, progress=None) -> tuple[bytes,
             raise ValueError('HEIC decoder missing; install pillow-heif') from None
         register_heif_opener()
 
-    preset = o.get('preset', 'auto')
+    preset = o.get('preset', 'studio')
     strength = o.get('strength', 'medium')
     denoise = o.get('denoise', 'auto')
     upscale_raw = str(o.get('upscale', '4k')).lower()
-    fmt = o.get('format', 'png')
+    fmt = o.get('format', 'jpg')
     quality = o.get('quality', 95)
 
     if not isinstance(preset, str) or preset not in PRESETS:
@@ -473,6 +518,7 @@ def enhance_image(data: bytes, ext: str, o: dict, progress=None) -> tuple[bytes,
 
     cfg = PRESETS[preset]
     factor = STRENGTHS[strength]
+    host_pro = is_host_pro()
 
     if progress:
         progress(8, 'กำลังอ่านและเตรียมรูปภาพ…')
@@ -496,30 +542,40 @@ def enhance_image(data: bytes, ext: str, o: dict, progress=None) -> tuple[bytes,
     model_path = _sr_model_path(preset)
 
     if model_path is not None:
-        # Cap AI input pixels to Render Free Tier CPU budget so every resolution finishes in ~20-50s cleanly.
         sr_input = rgb_im
-        cap_group = 'anime' if model_path == SR_ANIME_MODEL else 'general'
-        ai_cap = AI_INPUT_CAPS[cap_group].get(upscale_raw, 160_000)
+        if host_pro:
+            ai_cap = HOST_PRO_INPUT_CAP
+        else:
+            cap_group = 'anime' if model_path in (SR_ANIME_MODEL, SR_PRO_ANIME_MODEL) else 'general'
+            ai_cap = AI_INPUT_CAPS[cap_group].get(upscale_raw, 160_000)
+
         if sr_input.width * sr_input.height > ai_cap:
             s = (ai_cap / (sr_input.width * sr_input.height)) ** 0.5
             sr_input = sr_input.resize(
                 (max(1, round(sr_input.width * s)), max(1, round(sr_input.height * s))),
                 Image.Resampling.LANCZOS,
             )
-        # Apply clear, balanced tone/color polish at source scale (~5 MB RAM) before AI SR.
-        if preset in {'lowlight', 'document', 'photo', 'portrait', 'auto'}:
+
+        if preset != 'anime':
             ai_cfg = {**cfg, 'clarity': 0.0}
-            sr_input = _enhance_tone_and_color(sr_input, ai_cfg, factor * 0.90)
+            sr_input = _enhance_tone_and_color(sr_input, ai_cfg, factor * 0.92)
 
         if progress:
-            progress(14, 'กำลังเริ่มโมเดล AI Super-Resolution…')
+            progress(14, f'กำลังเริ่มโมเดล {"Host Pro AI" if host_pro else "AI"} ({model_path.stem})…')
         sr_im = _run_ai_sr(sr_input, model_path, progress=progress)
         del sr_input
 
         if progress:
-            progress(92, 'กำลังปรับขนาดปลายทางและบันทึกไฟล์…')
+            progress(92, 'กำลังปรับขนาดปลายทางและเก็บรายละเอียด…')
         if sr_im.size != target_size:
             sr_im = sr_im.resize(target_size, Image.Resampling.LANCZOS)
+
+        # On Host Pro, add a subtle anti-ringing micro-detail polish for studio/photo/document modes.
+        if host_pro and preset in {'studio', 'photo', 'document'}:
+            y, cb, cr = sr_im.convert('YCbCr').split()
+            y = _sharpen_luminance_anti_ring(y, radius=0.9, amount=0.35 * factor, threshold=3.5, line_boost=cfg.get('line_boost', 0.0) * 0.5)
+            sr_im = Image.merge('YCbCr', (y, cb, cr)).convert('RGB')
+
         rgb_im = sr_im
         if has_alpha:
             alpha = alpha.resize(target_size, Image.Resampling.LANCZOS)
@@ -539,17 +595,17 @@ def enhance_image(data: bytes, ext: str, o: dict, progress=None) -> tuple[bytes,
         if target_size != rgb_im.size:
             if progress:
                 progress(55, 'กำลังขยายความละเอียดและเพิ่มความคมชัด…')
-            rgb_im = _progressive_super_resolve(rgb_im, target_size, factor, cfg['line_boost'] * factor)
+            rgb_im = _progressive_super_resolve(rgb_im, target_size, factor, cfg.get('line_boost', 0.0) * factor)
             if has_alpha:
                 alpha = alpha.resize(target_size, Image.Resampling.LANCZOS)
         else:
             y, cb, cr = rgb_im.convert('YCbCr').split()
             y = _sharpen_luminance_anti_ring(
                 y,
-                radius=cfg['sharp_radius'],
-                amount=(cfg['sharp_percent'] / 150.0) * factor,
-                threshold=float(cfg['sharp_threshold']),
-                line_boost=cfg['line_boost'] * factor,
+                radius=cfg.get('sharp_radius', 1.2),
+                amount=(cfg.get('sharp_percent', 110) / 150.0) * factor,
+                threshold=float(cfg.get('sharp_threshold', 3)),
+                line_boost=cfg.get('line_boost', 0.0) * factor,
             )
             rgb_im = Image.merge('YCbCr', (y, cb, cr)).convert('RGB')
 
@@ -574,7 +630,6 @@ def enhance_image(data: bytes, ext: str, o: dict, progress=None) -> tuple[bytes,
     if fmt == 'jpg':
         opts['subsampling'] = 0 if quality >= 90 else 2
     elif fmt == 'png':
-        # Fast zlib level 1 avoids 45-90s single-core PNG optimize stalls on 4K images on Render Free Tier.
         opts['compress_level'] = 1
     elif fmt == 'webp':
         opts['method'] = 2

@@ -6,7 +6,7 @@ from pathlib import Path
 import fitz
 from .images import convert_image
 from .background import remove_background
-from .enhance import enhance_image
+from .enhance import enhance_image, is_host_pro, available_sr_models
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, FileResponse
@@ -22,8 +22,16 @@ SERVICES['image-remove-bg']={'.jpg','.jpeg','.png','.webp','.bmp'}
 SERVICES['image-enhance']={'.jpg','.jpeg','.png','.webp','.bmp','.gif','.avif','.heic','.heif','.tif','.tiff'}
 app=FastAPI(title='iHatePDF API',version='2.0.0',docs_url=None,redoc_url=None)
 origins=[x.strip() for x in os.environ.get('ALLOWED_ORIGINS','').split(',') if x.strip()]
-if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST'],allow_headers=['Content-Type'],expose_headers=['Content-Disposition'],allow_credentials=False)
-lock=threading.BoundedSemaphore(2)
+if is_host_pro() and not origins:
+    origins=['https://thegoodofficeboy.github.io','http://localhost:8080','http://127.0.0.1:8080','http://localhost:8000','http://127.0.0.1:8000']
+if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','OPTIONS'],allow_headers=['Content-Type'],expose_headers=['Content-Disposition'],allow_credentials=False)
+@app.middleware('http')
+async def pna_header(request,call_next):
+    res=await call_next(request)
+    if request.headers.get('access-control-request-private-network')=='true' or is_host_pro():
+        res.headers['Access-Control-Allow-Private-Network']='true'
+    return res
+lock=threading.BoundedSemaphore(4 if is_host_pro() else 2)
 enhance_jobs={}
 enhance_jobs_lock=threading.Lock()
 
@@ -35,7 +43,7 @@ def _prune_enhance_jobs():
 
 @app.get('/api/health')
 def health():
-    return {'service':'iHatePDF','version':'2.0.0','translation':bool(translate_url()),'tools':sorted(SERVICES)}
+    return {'service':'iHatePDF','version':'2.0.0','tier':'host-pro' if is_host_pro() else 'cloud','models':available_sr_models(),'translation':bool(translate_url()),'tools':sorted(SERVICES)}
 
 def fail(msg): raise ValueError(msg)
 def translate_url(): return os.getenv('TRANSLATE_URL') or 'https://ihatepdf-translate.onrender.com'

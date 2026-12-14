@@ -8,11 +8,12 @@ const MAX_WORK_PIXELS = 8_500_000;
 const RESOLUTION_SIDES = { '1080p': 1920, '2k': 2560, '4k': 3840 };
 
 const PRESETS = {
-  auto:     { wb: 0.35, shadow: 0.14, gamma: 1.0,  contrast: 0.40, vibrance: 0.16, model: 'general' },
-  anime:    { wb: 0.0,  shadow: 0.0,  gamma: 1.0,  contrast: 0.0,  vibrance: 0.0,  model: 'anime'   },
-  portrait: { wb: 0.25, shadow: 0.18, gamma: 1.04, contrast: 0.30, vibrance: 0.12, model: 'general' },
-  lowlight: { wb: 0.30, shadow: 0.42, gamma: 1.26, contrast: 0.45, vibrance: 0.18, model: 'general' },
-  document: { wb: 0.60, shadow: 0.04, gamma: 1.0,  contrast: 0.80, vibrance: 0.0,  model: 'anime'   },
+  studio:   { wb: 0.40, shadow: 0.22, rolloff: 0.16, gamma: 1.03, contrast: 0.52, vibrance: 0.26, warmth: 0.03, model: 'general' },
+  auto:     { wb: 0.35, shadow: 0.14, rolloff: 0.08, gamma: 1.0,  contrast: 0.40, vibrance: 0.16, warmth: 0.0,  model: 'general' },
+  anime:    { wb: 0.0,  shadow: 0.0,  rolloff: 0.0,  gamma: 1.0,  contrast: 0.0,  vibrance: 0.0,  warmth: 0.0,  model: 'anime'   },
+  portrait: { wb: 0.25, shadow: 0.18, rolloff: 0.14, gamma: 1.04, contrast: 0.30, vibrance: 0.14, warmth: 0.03, model: 'general' },
+  lowlight: { wb: 0.30, shadow: 0.42, rolloff: 0.12, gamma: 1.26, contrast: 0.45, vibrance: 0.18, warmth: 0.02, model: 'general' },
+  document: { wb: 0.60, shadow: 0.04, rolloff: 0.0,  gamma: 1.0,  contrast: 0.80, vibrance: 0.0,  warmth: 0.0,  model: 'anime'   },
 };
 
 const MODEL_PATHS = {
@@ -163,9 +164,13 @@ function polishToneAndColor(rgba, w, h, cfg) {
     let ny = lum;
     if (cfg.gamma !== 1) ny = Math.pow(ny, invGamma);
     if (cfg.shadow > 0) ny = Math.min(1, ny + cfg.shadow * (1 - ny) * (1 - ny) * ny);
+    if (cfg.rolloff > 0 && ny > 0.72) {
+      const hm = (ny - 0.72) / 0.28;
+      ny = Math.max(0, ny - cfg.rolloff * hm * hm * (1 - ny * 0.65));
+    }
     if (cfg.contrast > 0 && span > 0.05) {
       const stretched = Math.min(1, Math.max(0, (ny - loF) / span));
-      ny = ny * (1 - cfg.contrast * 0.6) + stretched * (cfg.contrast * 0.6);
+      ny = ny * (1 - cfg.contrast * 0.55) + stretched * (cfg.contrast * 0.55);
     }
     const ratio = lum > 1e-4 ? Math.min(3, Math.max(0.25, ny / lum)) : 1;
     r = Math.min(1, r * ratio + (lum <= 1e-4 ? ny : 0));
@@ -175,11 +180,17 @@ function polishToneAndColor(rgba, w, h, cfg) {
     if (cfg.vibrance > 0) {
       const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
       const sat = mx > 1e-4 ? (mx - mn) / mx : 0;
-      const boost = 1 + cfg.vibrance * (1 - sat);
+      const isSkin = r > g && g > b && sat > 0.12 && sat < 0.55 ? 0.55 : 1;
+      const boost = 1 + cfg.vibrance * isSkin * (1 - sat);
       const gy = 0.299 * r + 0.587 * g + 0.114 * b;
       r = Math.min(1, Math.max(0, gy + (r - gy) * boost));
       g = Math.min(1, Math.max(0, gy + (g - gy) * boost));
       b = Math.min(1, Math.max(0, gy + (b - gy) * boost));
+    }
+    if (cfg.warmth > 0) {
+      const mid = 4 * ny * (1 - ny);
+      r = Math.min(1, r + cfg.warmth * mid * 0.5);
+      b = Math.max(0, b - cfg.warmth * mid * 0.35);
     }
     rgba[idx] = Math.round(r * 255);
     rgba[idx + 1] = Math.round(g * 255);
@@ -188,7 +199,7 @@ function polishToneAndColor(rgba, w, h, cfg) {
 }
 
 export async function runLocalEnhance(file, o, progress = () => {}) {
-  const preset = PRESETS[o.preset] ? o.preset : 'auto';
+  const preset = PRESETS[o.preset] ? o.preset : 'studio';
   const cfg = PRESETS[preset];
   const upscaleMode = RESOLUTION_SIDES[o.upscale] ? o.upscale : '4k';
   const fmt = ['jpg', 'png', 'webp'].includes(o.format) ? o.format : 'jpg';

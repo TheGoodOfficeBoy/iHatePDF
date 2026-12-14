@@ -1,0 +1,38 @@
+# Full-power Local Host Docker setup for iHatePDF (Auto-detected by GitHub Pages!)
+# Start Host Pro mode:
+#   docker compose -f compose.host.yaml up --build
+# Optional free Cloudflare HTTPS Tunnel (so phones / other PCs also auto-use your Host when ON):
+#   docker compose -f compose.host.yaml --profile tunnel up --build
+services:
+  ihatepdf:
+    build:
+      context: .
+      args:
+        BG_MODEL_NAME: silueta
+        ENHANCE_TIER: pro
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      HOST_PRO: "1"
+      SR_THREADS: ${SR_THREADS:-10}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://thegoodofficeboy.github.io,http://localhost:8080,http://127.0.0.1:8080,http://localhost:8000,http://127.0.0.1:8000}
+      TRANSLATE_URL: ${TRANSLATE_URL:-}
+      TRANSLATE_API_KEY: ${TRANSLATE_API_KEY:-}
+    mem_limit: 8g
+    cpus: 12.0
+    pids_limit: 256
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=2048m,mode=1777
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate --url http://ihatepdf:8000
+    depends_on:
+      - ihatepdf
+    restart: unless-stopped

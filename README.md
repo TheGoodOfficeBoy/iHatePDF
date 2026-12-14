@@ -39,6 +39,19 @@ python -m http.server 8080
 docker compose up --build
 ```
 
+### โหมด Host Pro Docker (สลับอัตโนมัติระหว่างเครื่อง Host ↔ GitHub Pages 24 ชม.)
+
+หากเปิดใช้งานบนเครื่องคอมพิวเตอร์ของคุณด้วย Docker (20-core / RAM สูง) เพื่อใช้โมเดล AI ตัวใหญ่ (`RealESRGAN_x4plus_anime_6B`, `Real-ESRGAN_x2plus`, `silueta`) และโหมด **Studio Pro Grading** ให้รัน:
+
+```bash
+docker compose -f compose.host.yaml up --build
+```
+
+- **เมื่อเครื่อง Host เปิดอยู่:** หน้าเว็บ GitHub Pages (`https://thegoodofficeboy.github.io/iHatePDF/`) จะตรวจพบ `http://127.0.0.1:8000` อัตโนมัติภายใน 1.8 วินาที → เปลี่ยนปุ่มมุมขวาบนเป็น **`🟢 Host Docker Pro`** แล้วใช้พลังเต็มเครื่อง Host ทันที
+- **เมื่อเครื่อง Host ปิดอยู่:** หน้าเว็บจะสลับกลับเป็น **`🟡 24/7 GitHub Mode`** อัตโนมัติ (Enhance Image รัน AI ในเบราว์เซอร์ฟรี 24 ชม. ไม่มีวันล่ม)
+- **หากต้องการให้มือถือหรือเครื่องอื่นใช้ Host Docker ของคุณด้วย (ฟรี 100% ผ่าน Cloudflare Tunnel):** รัน `docker compose -f compose.host.yaml --profile tunnel up --build` แล้วนำ URL `https://*.trycloudflare.com` ที่ขึ้นใน log ไปใส่ในปุ่ม **ตั้งค่า → Host Docker URL**
+- สามารถปรับจูนพารามิเตอร์โหมดสี/แสงของแต่ละโปรไฟล์ได้โดยตรงที่ `backend/enhance_profiles.json`
+
 เปิด `http://localhost:8000` ได้ทั้ง UI และ Backend ใน origin เดียวกัน ไม่ต้องตั้ง URL เพิ่ม (การแปลต้องตั้งบริการแปลแยก) หยุดด้วย `docker compose down`
 
 หากต้องการให้หน้า GitHub Pages ใช้ Backend ให้ deploy Dockerfile บน VPS/container host ที่มี HTTPS แล้วกำหนด environment variable `ALLOWED_ORIGINS=https://YOUR-USERNAME.github.io` (ไม่มี path `/iHatePDF`) จากนั้นที่หน้าเว็บเลือก **ตั้งค่าเซิร์ฟเวอร์** → ใส่ origin ของ backend เช่น `https://pdf.example.com` → ทดสอบ → บันทึก เครื่องมือ Server จะขอความยินยอมก่อนส่งไฟล์

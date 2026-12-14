@@ -204,7 +204,7 @@ def test_image_enhance_presets_upscale_and_alpha():
         assert out2.format=='JPEG' and out2.mode=='RGB' and out2.size==(60,80)
 
     # All presets and webp output succeed
-    for preset in ('auto','anime','portrait','document'):
+    for preset in ('studio','auto','anime','portrait','document'):
         r=ok(post('image-enhance',raw,{'preset':preset,'format':'webp','quality':88},name='dark.png'))
         with Image.open(io.BytesIO(r)) as out3:
             assert out3.format=='WEBP' and out3.size==(30,40)
