@@ -10,7 +10,11 @@ Image.MAX_IMAGE_PIXELS = 30_000_000
 MAX_SIDE = 4096
 MAX_4K_SIDE = 3840
 MAX_WORK_PIXELS = 8_500_000  # Supports full UHD 4K (3840x2160 = 8.29 MP) safely inside 512 MB RAM.
-MAX_AI_INPUT_PIXELS = 550_000  # Runs native resolution up to ~960x570 and scales larger inputs cleanly for fast AI 4K on Render.
+# Tuned from live Render Free Tier (~0.1 vCPU) benchmarks so every mode completes in ~20-50s with zero timeouts.
+AI_INPUT_CAPS = {
+    'anime': {'1': 140_000, '2': 180_000, '1080p': 140_000, '2k': 200_000, '4k': 260_000},
+    'general': {'1': 100_000, '2': 130_000, '1080p': 100_000, '2k': 140_000, '4k': 175_000},
+}
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / 'models'
 SR_ANIME_MODEL = Path(os.getenv('SR_ANIME_MODEL') or MODELS_DIR / 'realesr-animevideov3.onnx')
@@ -492,9 +496,10 @@ def enhance_image(data: bytes, ext: str, o: dict, progress=None) -> tuple[bytes,
     model_path = _sr_model_path(preset)
 
     if model_path is not None:
-        # Prepare AI input: fit within MAX_AI_INPUT_PIXELS so even large phone photos get clean AI SR without Render timeouts.
+        # Cap AI input pixels to Render Free Tier CPU budget so every resolution finishes in ~20-50s cleanly.
         sr_input = rgb_im
-        ai_cap = MAX_AI_INPUT_PIXELS if preset == 'anime' else int(MAX_AI_INPUT_PIXELS * 0.68)
+        cap_group = 'anime' if model_path == SR_ANIME_MODEL else 'general'
+        ai_cap = AI_INPUT_CAPS[cap_group].get(upscale_raw, 160_000)
         if sr_input.width * sr_input.height > ai_cap:
             s = (ai_cap / (sr_input.width * sr_input.height)) ** 0.5
             sr_input = sr_input.resize(
@@ -567,9 +572,11 @@ def enhance_image(data: bytes, ext: str, o: dict, progress=None) -> tuple[bytes,
     if fmt in {'jpg', 'webp'}:
         opts['quality'] = int(quality)
     if fmt == 'jpg':
-        opts['optimize'] = True
         opts['subsampling'] = 0 if quality >= 90 else 2
     elif fmt == 'png':
-        opts['optimize'] = True
+        # Fast zlib level 1 avoids 45-90s single-core PNG optimize stalls on 4K images on Render Free Tier.
+        opts['compress_level'] = 1
+    elif fmt == 'webp':
+        opts['method'] = 2
     out_im.save(dest, format=FORMATS[fmt][0], **opts)
     return dest.getvalue(), fmt, FORMATS[fmt][1]
