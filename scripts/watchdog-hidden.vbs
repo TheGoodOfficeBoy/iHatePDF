@@ -1,0 +1,1 @@
+CreateObject("WScript.Shell").Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""d:\WebApps\iHatePDF-main\iHatePDF-main\scripts\start-host-tunnel.ps1"" -Watchdog", 0, False
