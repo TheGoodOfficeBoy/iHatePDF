@@ -178,3 +178,69 @@ def test_background_holes_stay_cut_and_thin_parts_survive(monkeypatch,name,side,
     assert not alpha[2*q+2:3*q-2,2*q+2:3*q-2].any()
     assert np.all(alpha[q+2:2*q-2,q+2:6*q-2]==255)
     assert np.all(alpha[4*q+2:7*q-2,q+1]>60)
+
+def test_image_enhance_presets_upscale_and_alpha():
+    import numpy as np
+    from PIL import Image
+    # Dark low-contrast RGBA image
+    arr=np.zeros((40,30,4),dtype=np.uint8)
+    arr[:,:,:3]=40
+    arr[10:30,8:22,:3]=80
+    arr[:,:,3]=180
+    src=Image.fromarray(arr,mode='RGBA');buf=io.BytesIO();src.save(buf,format='PNG')
+    raw=buf.getvalue()
+
+    # Low-light PNG should brighten dark tones and keep alpha
+    res=ok(post('image-enhance',raw,{'preset':'lowlight','strength':'medium','denoise':'auto','upscale':'1','format':'png'},name='dark.png'))
+    with Image.open(io.BytesIO(res)) as out:
+        assert out.format=='PNG' and out.mode=='RGBA' and out.size==(30,40)
+        out_arr=np.asarray(out)
+        assert out_arr[:,:,:3].mean()>arr[:,:,:3].mean()
+        assert int(out_arr[0,0,3])==180
+
+    # 2x upscale to JPG flattens alpha and doubles size
+    res2=ok(post('image-enhance',raw,{'preset':'photo','strength':'strong','denoise':'off','upscale':'2','format':'jpg','quality':90},name='dark.png'))
+    with Image.open(io.BytesIO(res2)) as out2:
+        assert out2.format=='JPEG' and out2.mode=='RGB' and out2.size==(60,80)
+
+    # All presets and webp output succeed
+    for preset in ('auto','anime','portrait','document'):
+        r=ok(post('image-enhance',raw,{'preset':preset,'format':'webp','quality':88},name='dark.png'))
+        with Image.open(io.BytesIO(r)) as out3:
+            assert out3.format=='WEBP' and out3.size==(30,40)
+
+    # 4K super-resolution upscales cleanly with bounded aspect ratio
+    res4k=ok(post('image-enhance',raw,{'preset':'anime','upscale':'4k','format':'png'},name='dark.png'))
+    with Image.open(io.BytesIO(res4k)) as out4k:
+        assert out4k.format=='PNG' and out4k.size==(180,240)
+
+    # Validation errors return HTTP 400
+    assert post('image-enhance',raw,{'preset':'bad'},name='dark.png').status_code==400
+    assert post('image-enhance',raw,{'strength':'ultra'},name='dark.png').status_code==400
+    assert post('image-enhance',raw,{'denoise':'max'},name='dark.png').status_code==400
+    assert post('image-enhance',raw,{'upscale':'4'},name='dark.png').status_code==400
+    assert post('image-enhance',raw,{'format':'bmp'},name='dark.png').status_code==400
+    assert post('image-enhance',raw,{'quality':101},name='dark.png').status_code==400
+
+def test_image_enhance_ai_sr_tiled_onnx(monkeypatch,tmp_path):
+    import numpy as np
+    from PIL import Image
+    from types import SimpleNamespace
+
+    fake_model=tmp_path/'realesr-animevideov3.onnx'
+    fake_model.write_bytes(b'stub')
+
+    class SRModel:
+        def get_inputs(self): return [SimpleNamespace(name='input',type='tensor(float)')]
+        def run(self,_,feed):
+            x=feed['input']
+            return [np.repeat(np.repeat(x,4,axis=2),4,axis=3)]
+
+    monkeypatch.setattr('backend.enhance.SR_ANIME_MODEL',fake_model)
+    monkeypatch.setattr('backend.enhance.sr_session',lambda path:SRModel())
+
+    src=Image.new('RGBA',(20,10),(120,180,240,200));buf=io.BytesIO();src.save(buf,format='PNG')
+    res=ok(post('image-enhance',buf.getvalue(),{'preset':'anime','upscale':'4k','format':'png'},name='tiny.png'))
+    with Image.open(io.BytesIO(res)) as out:
+        assert out.format=='PNG' and out.mode=='RGBA' and out.size==(120,60)
+        assert out.getchannel('A').getpixel((0,0))==200

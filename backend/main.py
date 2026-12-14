@@ -6,6 +6,7 @@ from pathlib import Path
 import fitz
 from .images import convert_image
 from .background import remove_background
+from .enhance import enhance_image
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, FileResponse
@@ -18,6 +19,7 @@ MAX_PAGES=200
 SERVICES={'word-pdf':{'.doc','.docx','.odt'},'ppt-pdf':{'.ppt','.pptx','.odp'},'excel-pdf':{'.xls','.xlsx','.ods'},'html-pdf':{'.html','.htm'},**{x:{'.pdf'} for x in ['pdf-word','pdf-ppt','pdf-excel','protect','unlock','repair','ocr','pdfa','redact','summarize','translate']}}
 SERVICES['image-advanced']={'.jpg','.jpeg','.png','.webp','.bmp','.gif','.avif','.heic','.heif','.tif','.tiff','.ico'}
 SERVICES['image-remove-bg']={'.jpg','.jpeg','.png','.webp','.bmp'}
+SERVICES['image-enhance']={'.jpg','.jpeg','.png','.webp','.bmp','.gif','.avif','.heic','.heif','.tif','.tiff'}
 app=FastAPI(title='iHatePDF API',version='2.0.0',docs_url=None,redoc_url=None)
 origins=[x.strip() for x in os.environ.get('ALLOWED_ORIGINS','').split(',') if x.strip()]
 if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST'],allow_headers=['Content-Type'],expose_headers=['Content-Disposition'],allow_credentials=False)
@@ -179,6 +181,7 @@ def translate(text,o):
 
 def process(tool,data,ext,o,tmp):
     if tool=='image-remove-bg': return remove_background(data,o)
+    if tool=='image-enhance': return enhance_image(data,ext,o)
     if tool=='image-advanced': return convert_image(data,ext,o)
     if tool in {'word-pdf','ppt-pdf','excel-pdf'}: return office(data,ext,tmp),'pdf','application/pdf'
     if tool=='html-pdf': return html_pdf(data),'pdf','application/pdf'

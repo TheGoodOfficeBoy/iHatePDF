@@ -7,7 +7,10 @@ RUN pip install --no-cache-dir -r requirements.txt && useradd --system --uid 100
 # u2netp (default, lowest memory), silueta (better masks), or isnet-general-use (needs about 2 GB RAM)
 ARG BG_MODEL_NAME=u2netp
 ENV BG_MODEL=/app/models/${BG_MODEL_NAME}.onnx
-RUN python -c "import urllib.request,hashlib,os; n=os.environ['BG_MODEL_NAME']; h={'u2netp':'309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8','silueta':'75da6c8d2f8096ec743d071951be73b4a8bc7b3e51d9a6625d63644f90ffeedb','isnet-general-use':'60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a'}[n]; os.makedirs('models'); p=os.environ['BG_MODEL']; urllib.request.urlretrieve('https://github.com/danielgatis/rembg/releases/download/v0.0.0/'+n+'.onnx',p); assert hashlib.sha256(open(p,'rb').read()).hexdigest()==h"
+RUN python -c "import urllib.request,hashlib,os; n=os.environ['BG_MODEL_NAME']; h={'u2netp':'309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8','silueta':'75da6c8d2f8096ec743d071951be73b4a8bc7b3e51d9a6625d63644f90ffeedb','isnet-general-use':'60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a'}[n]; os.makedirs('models',exist_ok=True); p=os.environ['BG_MODEL']; urllib.request.urlretrieve('https://github.com/danielgatis/rembg/releases/download/v0.0.0/'+n+'.onnx',p); assert hashlib.sha256(open(p,'rb').read()).hexdigest()==h"
+# Lightweight Real-ESRGAN v3 ONNX models for 2x / 4K AI Super-Resolution (2.4 MB + 4.7 MB, ~55 MB tiled RAM)
+ENV SR_ANIME_MODEL=/app/models/realesr-animevideov3.onnx SR_GENERAL_MODEL=/app/models/realesr-general-x4v3.onnx
+RUN python -c "import urllib.request,hashlib,os; os.makedirs('models',exist_ok=True); items=[('models/realesr-animevideov3.onnx','https://huggingface.co/tidus2102/Real-ESRGAN/resolve/main/RealESR-AnimeVideo-v3_x4.onnx?download=true','00ece3ac21c43ee31459216b5174b2cea0c5325044c5142aeb840f4890e175ff'),('models/realesr-general-x4v3.onnx','https://huggingface.co/Heliosoph/realesrgan-onnx/resolve/main/realesr-general-x4v3.onnx?download=true','09b757accd747d7e423c1d352b3e8f23e77cc5742d04bae958d4eb8082b76fa4')]; [urllib.request.urlretrieve(u,p) for p,u,_ in items]; assert all(hashlib.sha256(open(p,'rb').read()).hexdigest()==h for p,_,h in items)"
 COPY index.html privacy.html ./
 COPY assets ./assets
 COPY backend ./backend
