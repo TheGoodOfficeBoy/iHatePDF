@@ -49,7 +49,7 @@ docker compose -f compose.host.yaml up --build
 
 - **เมื่อเครื่อง Host เปิดอยู่:** หน้าเว็บ GitHub Pages (`https://thegoodofficeboy.github.io/iHatePDF/`) จะตรวจพบ `http://127.0.0.1:8000` อัตโนมัติภายใน 1.8 วินาที → เปลี่ยนปุ่มมุมขวาบนเป็น **`🟢 Host Docker Pro`** แล้วใช้พลังเต็มเครื่อง Host ทันที
 - **เมื่อเครื่อง Host ปิดอยู่:** หน้าเว็บจะสลับกลับเป็น **`🟡 24/7 GitHub Mode`** อัตโนมัติ (Enhance Image รัน AI ในเบราว์เซอร์ฟรี 24 ชม. ไม่มีวันล่ม)
-- **หากต้องการให้มือถือหรือเครื่องอื่นใช้ Host Docker ของคุณด้วย (ฟรี 100% ผ่าน Cloudflare Tunnel):** รัน `docker compose -f compose.host.yaml --profile tunnel up --build` แล้วนำ URL `https://*.trycloudflare.com` ที่ขึ้นใน log ไปใส่ในปุ่ม **ตั้งค่า → Host Docker URL**
+- **หากต้องการให้มือถือหรือเครื่องอื่นใช้ Host Docker ของคุณอัตโนมัติ (ฟรี 100% ผ่าน Cloudflare Tunnel + Auto-Start ตอนเปิด Windows):** รัน `powershell -ExecutionPolicy Bypass -File scripts/start-host-tunnel.ps1` (จะเปิด Docker + Cloudflare HTTPS Tunnel และซิงก์ URL ไปยัง branch `host-endpoint/host.json` ให้อุปกรณ์อื่นเชื่อมต่ออัตโนมัติโดยไม่ต้องตั้งค่าเอง) หากต้องการหยุดแชร์ชั่วคราวรัน `docker compose -f compose.host.yaml --profile tunnel down`
 - สามารถปรับจูนพารามิเตอร์โหมดสี/แสงของแต่ละโปรไฟล์ได้โดยตรงที่ `backend/enhance_profiles.json`
 
 เปิด `http://localhost:8000` ได้ทั้ง UI และ Backend ใน origin เดียวกัน ไม่ต้องตั้ง URL เพิ่ม (การแปลต้องตั้งบริการแปลแยก) หยุดด้วย `docker compose down`
