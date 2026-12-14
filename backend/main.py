@@ -27,6 +27,16 @@ if is_host_pro() and not origins:
 if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','OPTIONS'],allow_headers=['Content-Type'],expose_headers=['Content-Disposition'],allow_credentials=False)
 @app.middleware('http')
 async def pna_header(request,call_next):
+    origin=request.headers.get('origin','')
+    if request.method=='OPTIONS' and origin in origins:
+        return Response(status_code=204,headers={
+            'Access-Control-Allow-Origin':origin,
+            'Access-Control-Allow-Methods':'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers':request.headers.get('access-control-request-headers','Content-Type'),
+            'Access-Control-Allow-Private-Network':'true',
+            'Access-Control-Max-Age':'600',
+            'Vary':'Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network',
+        })
     res=await call_next(request)
     if request.headers.get('access-control-request-private-network')=='true' or is_host_pro():
         res.headers['Access-Control-Allow-Private-Network']='true'
