@@ -110,7 +110,7 @@ docker compose up --build
 | Grayscale Image | Local | เฉดเทา |
 | Remove Metadata | Local | สร้างภาพจากพิกเซลใหม่ ไม่คัดลอก EXIF/GPS เดิม |
 | Image Background Remover | Server | ใช้โมเดล Silueta ONNX บน CPU; เลือกพื้นหลังโปร่งใสหรือสีทึบ และส่งออก PNG |
-| Enhance Image | Server | ปรับแสง สี ลบ noise และขยายความละเอียด 2x / 4K (สูงสุด 3840 px) ด้วย AI Real-ESRGAN v3 ONNX บน CPU (6 โหมด: Auto, Photo, Anime, Portrait, Document, Low-light) |
+| Enhance Image | Server | ปรับแสง สี ลบ noise และขยายความละเอียด 1080p / 2K / 4K ด้วย AI Real-ESRGAN v3 ONNX บน CPU พร้อมแถบเทียบก่อน–หลังและซูม 2.5× |
 | Advanced Image Converter | Server | รับ HEIC/HEIF/TIFF/ICO และไฟล์ภาพทั่วไป; ส่งออก JPG/PNG/WebP/BMP/TIFF/GIF/ICO |
 
 - เครื่องมือภาพ Local ใช้ Canvas/createImageBitmap และ ZIP STORE ที่เขียนไว้ในโปรเจกต์ ไม่มี CDN หรือการส่งไฟล์ภาพไป Backend; รองรับการเลือกหลายไฟล์สูงสุด 30 ไฟล์ (ยกเว้น Crop และ Advanced ครั้งละ 1 ไฟล์) และดาวน์โหลด ZIP อัตโนมัติเมื่อมีหลายไฟล์

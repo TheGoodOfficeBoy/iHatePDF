@@ -10,7 +10,7 @@ Image.MAX_IMAGE_PIXELS = 30_000_000
 MAX_SIDE = 4096
 MAX_4K_SIDE = 3840
 MAX_WORK_PIXELS = 8_500_000  # Supports full UHD 4K (3840x2160 = 8.29 MP) safely inside 512 MB RAM.
-MAX_AI_INPUT_PIXELS = 1_100_000  # Bounds CPU latency on Render Free tier while covering up to ~1280x850 inputs.
+MAX_AI_INPUT_PIXELS = 550_000  # Runs native resolution up to ~960x570 and scales larger inputs cleanly for fast AI 4K on Render.
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / 'models'
 SR_ANIME_MODEL = Path(os.getenv('SR_ANIME_MODEL') or MODELS_DIR / 'realesr-animevideov3.onnx')
@@ -105,7 +105,8 @@ PRESETS = {
 
 STRENGTHS = {'light': 0.6, 'medium': 1.0, 'strong': 1.35}
 DENOISE_LEVELS = {'off', 'auto', 'strong'}
-UPSCALE_MODES = {'1', '2', '4k'}
+UPSCALE_MODES = {'1', '2', '1080p', '2k', '4k'}
+RESOLUTION_SIDES = {'1080p': 1920, '2k': 2560, '4k': 3840}
 
 
 def _sr_model_path(preset: str) -> Path | None:
@@ -123,14 +124,14 @@ def sr_session(model_path: str):
     """Keep at most one SR ONNX session resident to stay well inside 512 MB RAM on Render."""
     import onnxruntime as ort
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 1
+    opts.intra_op_num_threads = 2
     opts.inter_op_num_threads = 1
     opts.enable_cpu_mem_arena = False
     return ort.InferenceSession(model_path, opts, providers=['CPUExecutionProvider'])
 
 
-def _run_ai_sr(im: Image.Image, model_path: Path, tile: int = 192, pad: int = 12) -> Image.Image:
-    """Tiled 4x Real-ESRGAN v3 ONNX inference (~55 MB peak Python RAM at 4K)."""
+def _run_ai_sr(im: Image.Image, model_path: Path, tile: int = 256, pad: int = 8, progress=None) -> Image.Image:
+    """Tiled 4x Real-ESRGAN v3 ONNX inference (~60 MB peak Python RAM at 4K) with per-tile progress."""
     sess = sr_session(str(model_path))
     inp = sess.get_inputs()[0]
     use_fp16 = 'float16' in getattr(inp, 'type', 'tensor(float)')
@@ -140,11 +141,16 @@ def _run_ai_sr(im: Image.Image, model_path: Path, tile: int = 192, pad: int = 12
     scale = 4
     out = np.empty((h * scale, w * scale, 3), dtype=np.uint8)
 
-    for y0 in range(0, h, tile):
+    ys = list(range(0, h, tile))
+    xs = list(range(0, w, tile))
+    total = len(ys) * len(xs)
+    done = 0
+
+    for y0 in ys:
         y1 = min(h, y0 + tile)
         py0 = max(0, y0 - pad)
         py1 = min(h, y1 + pad)
-        for x0 in range(0, w, tile):
+        for x0 in xs:
             x1 = min(w, x0 + tile)
             px0 = max(0, x0 - pad)
             px1 = min(w, x1 + pad)
@@ -162,6 +168,11 @@ def _run_ai_sr(im: Image.Image, model_path: Path, tile: int = 192, pad: int = 12
             cx0 = (x0 - px0) * scale
             cx1 = cx0 + (x1 - x0) * scale
             out[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = res_u8[cy0:cy1, cx0:cx1]
+
+            done += 1
+            if progress:
+                pct = 15 + int(75 * done / max(1, total))
+                progress(pct, f'AI กำลังเพิ่มความคมชัด ({done}/{total} ส่วน)…')
 
     return Image.fromarray(out)
 
@@ -183,7 +194,8 @@ def _target_upscale_size(w: int, h: int, upscale_mode: str) -> tuple[int, int]:
     if upscale_mode == '2':
         scale = min(2.0, MAX_SIDE / max(w, h), (MAX_WORK_PIXELS / max(1, w * h)) ** 0.5)
     else:
-        scale = min(6.0, MAX_4K_SIDE / max(w, h), (MAX_WORK_PIXELS / max(1, w * h)) ** 0.5)
+        target_side = RESOLUTION_SIDES[upscale_mode]
+        scale = min(6.0, target_side / max(w, h), (MAX_WORK_PIXELS / max(1, w * h)) ** 0.5)
     if scale <= 1.01:
         return w, h
     return max(1, round(w * scale)), max(1, round(h * scale))
@@ -427,7 +439,7 @@ def _progressive_super_resolve(
     return Image.merge('YCbCr', (y_sharp, cb_hr, cr_hr)).convert('RGB')
 
 
-def enhance_image(data: bytes, ext: str, o: dict) -> tuple[bytes, str, str]:
+def enhance_image(data: bytes, ext: str, o: dict, progress=None) -> tuple[bytes, str, str]:
     if ext in {'.heic', '.heif'}:
         try:
             from pillow_heif import register_heif_opener
@@ -438,9 +450,9 @@ def enhance_image(data: bytes, ext: str, o: dict) -> tuple[bytes, str, str]:
     preset = o.get('preset', 'auto')
     strength = o.get('strength', 'medium')
     denoise = o.get('denoise', 'auto')
-    upscale_raw = str(o.get('upscale', '1')).lower()
-    fmt = o.get('format', 'jpg')
-    quality = o.get('quality', 92)
+    upscale_raw = str(o.get('upscale', '4k')).lower()
+    fmt = o.get('format', 'png')
+    quality = o.get('quality', 95)
 
     if not isinstance(preset, str) or preset not in PRESETS:
         raise ValueError('Unsupported enhancement preset')
@@ -449,7 +461,7 @@ def enhance_image(data: bytes, ext: str, o: dict) -> tuple[bytes, str, str]:
     if not isinstance(denoise, str) or denoise not in DENOISE_LEVELS:
         raise ValueError('Unsupported denoise level')
     if upscale_raw not in UPSCALE_MODES:
-        raise ValueError('Upscale must be 1, 2, or 4k')
+        raise ValueError('Upscale must be 1080p, 2k, 4k, 1, or 2')
     if not isinstance(fmt, str) or fmt not in FORMATS:
         raise ValueError('Unsupported output format')
     if type(quality) not in (int, float) or not 1 <= quality <= 100 or quality != int(quality):
@@ -457,6 +469,9 @@ def enhance_image(data: bytes, ext: str, o: dict) -> tuple[bytes, str, str]:
 
     cfg = PRESETS[preset]
     factor = STRENGTHS[strength]
+
+    if progress:
+        progress(8, 'กำลังอ่านและเตรียมรูปภาพ…')
 
     with Image.open(io.BytesIO(data)) as source:
         if source.format not in {'JPEG', 'PNG', 'WEBP', 'BMP', 'GIF', 'AVIF', 'TIFF', 'HEIF'}:
@@ -474,36 +489,51 @@ def enhance_image(data: bytes, ext: str, o: dict) -> tuple[bytes, str, str]:
     del transposed
 
     target_size = _target_upscale_size(rgb_im.width, rgb_im.height, upscale_raw)
-    model_path = _sr_model_path(preset) if target_size != rgb_im.size else None
-    use_ai_sr = (
-        model_path is not None
-        and rgb_im.width * rgb_im.height <= MAX_AI_INPUT_PIXELS
-    )
+    model_path = _sr_model_path(preset)
 
-    if use_ai_sr:
-        # Apply lightweight tone/color polish at source scale (~5 MB RAM) before AI SR, skipping blur/clarity so Real-ESRGAN v3 removes JPEG ringing cleanly.
+    if model_path is not None:
+        # Prepare AI input: fit within MAX_AI_INPUT_PIXELS so even large phone photos get clean AI SR without Render timeouts.
         sr_input = rgb_im
+        ai_cap = MAX_AI_INPUT_PIXELS if preset == 'anime' else int(MAX_AI_INPUT_PIXELS * 0.68)
+        if sr_input.width * sr_input.height > ai_cap:
+            s = (ai_cap / (sr_input.width * sr_input.height)) ** 0.5
+            sr_input = sr_input.resize(
+                (max(1, round(sr_input.width * s)), max(1, round(sr_input.height * s))),
+                Image.Resampling.LANCZOS,
+            )
+        # Apply clear, balanced tone/color polish at source scale (~5 MB RAM) before AI SR.
         if preset in {'lowlight', 'document', 'photo', 'portrait', 'auto'}:
             ai_cfg = {**cfg, 'clarity': 0.0}
-            sr_input = _enhance_tone_and_color(rgb_im, ai_cfg, factor * 0.70)
-        sr_im = _run_ai_sr(sr_input, model_path)
+            sr_input = _enhance_tone_and_color(sr_input, ai_cfg, factor * 0.90)
+
+        if progress:
+            progress(14, 'กำลังเริ่มโมเดล AI Super-Resolution…')
+        sr_im = _run_ai_sr(sr_input, model_path, progress=progress)
+        del sr_input
+
+        if progress:
+            progress(92, 'กำลังปรับขนาดปลายทางและบันทึกไฟล์…')
         if sr_im.size != target_size:
             sr_im = sr_im.resize(target_size, Image.Resampling.LANCZOS)
         rgb_im = sr_im
         if has_alpha:
             alpha = alpha.resize(target_size, Image.Resampling.LANCZOS)
     else:
+        if progress:
+            progress(25, 'กำลังปรับแสง สี และลดจุดรบกวน…')
         effective_denoise = denoise
         if denoise == 'auto' and preset == 'lowlight':
             effective_denoise = 'strong'
         rgb_im = _edge_preserving_denoise(
             rgb_im,
             effective_denoise,
-            clean_chroma=(upscale_raw in {'2', '4k'} or preset == 'anime'),
+            clean_chroma=(upscale_raw != '1' or preset == 'anime'),
         )
         rgb_im = _enhance_tone_and_color(rgb_im, cfg, factor)
 
         if target_size != rgb_im.size:
+            if progress:
+                progress(55, 'กำลังขยายความละเอียดและเพิ่มความคมชัด…')
             rgb_im = _progressive_super_resolve(rgb_im, target_size, factor, cfg['line_boost'] * factor)
             if has_alpha:
                 alpha = alpha.resize(target_size, Image.Resampling.LANCZOS)
@@ -517,6 +547,9 @@ def enhance_image(data: bytes, ext: str, o: dict) -> tuple[bytes, str, str]:
                 line_boost=cfg['line_boost'] * factor,
             )
             rgb_im = Image.merge('YCbCr', (y, cb, cr)).convert('RGB')
+
+    if progress:
+        progress(96, 'กำลังสร้างไฟล์ผลลัพธ์…')
 
     if has_alpha and fmt in {'png', 'webp'}:
         out_im = rgb_im.convert('RGBA')

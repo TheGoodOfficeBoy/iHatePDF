@@ -209,10 +209,11 @@ def test_image_enhance_presets_upscale_and_alpha():
         with Image.open(io.BytesIO(r)) as out3:
             assert out3.format=='WEBP' and out3.size==(30,40)
 
-    # 4K super-resolution upscales cleanly with bounded aspect ratio
-    res4k=ok(post('image-enhance',raw,{'preset':'anime','upscale':'4k','format':'png'},name='dark.png'))
-    with Image.open(io.BytesIO(res4k)) as out4k:
-        assert out4k.format=='PNG' and out4k.size==(180,240)
+    # 1080p / 2K / 4K super-resolution upscales cleanly with bounded aspect ratio
+    for mode in ('1080p','2k','4k'):
+        res_sr=ok(post('image-enhance',raw,{'preset':'anime','upscale':mode,'format':'png'},name='dark.png'))
+        with Image.open(io.BytesIO(res_sr)) as out_sr:
+            assert out_sr.format=='PNG' and out_sr.size==(180,240)
 
     # Validation errors return HTTP 400
     assert post('image-enhance',raw,{'preset':'bad'},name='dark.png').status_code==400
@@ -244,3 +245,19 @@ def test_image_enhance_ai_sr_tiled_onnx(monkeypatch,tmp_path):
     with Image.open(io.BytesIO(res)) as out:
         assert out.format=='PNG' and out.mode=='RGBA' and out.size==(120,60)
         assert out.getchannel('A').getpixel((0,0))==200
+
+    # Verify async job endpoints (/api/enhance/start -> status -> result)
+    import time
+    start=client.post('/api/enhance/start',files={'files':('tiny.png',buf.getvalue(),'image/png')},data={'options':json.dumps({'preset':'anime','upscale':'4k','format':'png'})})
+    assert start.status_code==200
+    jid=start.json()['job_id']
+    for _ in range(50):
+        st=client.get('/api/enhance/status/'+jid).json()
+        if st['status']=='done': break
+        assert st['status']=='running'
+        time.sleep(0.05)
+    assert st['status']=='done' and st['progress']==100
+    dl=client.get('/api/enhance/result/'+jid)
+    assert dl.status_code==200 and 'attachment' in dl.headers['content-disposition']
+    with Image.open(io.BytesIO(dl.content)) as out2:
+        assert out2.format=='PNG' and out2.size==(120,60)

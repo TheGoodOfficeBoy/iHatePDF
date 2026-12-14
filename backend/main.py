@@ -1,6 +1,6 @@
 """iHatePDF reference backend. Deploy behind authentication/resource controls."""
 from __future__ import annotations
-import io, json, os, re, shutil, subprocess, tempfile, threading
+import io, json, os, re, shutil, subprocess, tempfile, threading, time, uuid
 from collections import Counter
 from pathlib import Path
 import fitz
@@ -24,6 +24,14 @@ app=FastAPI(title='iHatePDF API',version='2.0.0',docs_url=None,redoc_url=None)
 origins=[x.strip() for x in os.environ.get('ALLOWED_ORIGINS','').split(',') if x.strip()]
 if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST'],allow_headers=['Content-Type'],expose_headers=['Content-Disposition'],allow_credentials=False)
 lock=threading.BoundedSemaphore(2)
+enhance_jobs={}
+enhance_jobs_lock=threading.Lock()
+
+def _prune_enhance_jobs():
+    now=time.monotonic()
+    with enhance_jobs_lock:
+        for jid in [k for k,v in enhance_jobs.items() if now-v['updated']>300]:
+            enhance_jobs.pop(jid,None)
 
 @app.get('/api/health')
 def health():
@@ -248,6 +256,68 @@ def process_endpoint(tool:str,files:list[UploadFile]=File(...),options:str=Form(
     except ValueError as e: raise HTTPException(400,str(e)) from None
     except Exception: raise HTTPException(422,'Unable to process this document. Check file format and server dependencies.') from None
     finally: lock.release();f.file.close()
+
+@app.post('/api/enhance/start')
+def enhance_start(files:list[UploadFile]=File(...),options:str=Form('{}')):
+    _prune_enhance_jobs()
+    if len(files)!=1: raise HTTPException(400,'This tool accepts exactly one file')
+    if len(options)>10000: raise HTTPException(400,'Options too large')
+    try:
+        o=json.loads(options)
+        if not isinstance(o,dict): fail('Options must be a JSON object')
+    except (ValueError,TypeError): raise HTTPException(400,'Invalid options')
+    f=files[0];ext=Path(f.filename or '').suffix.lower()
+    if ext not in SERVICES['image-enhance']: raise HTTPException(400,'Unsupported file extension')
+    try:
+        data=f.file.read(MAX_BYTES+1)
+    finally:
+        f.file.close()
+    if not data or len(data)>MAX_BYTES: raise HTTPException(413,'Empty file or maximum 100 MB exceeded')
+    if not lock.acquire(blocking=False): raise HTTPException(503,'Server busy, try again')
+    jid=uuid.uuid4().hex
+    with enhance_jobs_lock:
+        enhance_jobs[jid]={'status':'running','progress':5,'message':'เริ่มประมวลผลบนเซิร์ฟเวอร์…','updated':time.monotonic(),'result':None,'error':None}
+    def worker():
+        def on_progress(pct,msg):
+            with enhance_jobs_lock:
+                if jid in enhance_jobs:
+                    enhance_jobs[jid].update({'progress':pct,'message':msg,'updated':time.monotonic()})
+        try:
+            res=enhance_image(data,ext,o,progress=on_progress)
+            if len(res[0])>MAX_OUTPUT: raise ValueError('Output exceeds 150 MB')
+            with enhance_jobs_lock:
+                if jid in enhance_jobs:
+                    enhance_jobs[jid].update({'status':'done','progress':100,'message':'เสร็จเรียบร้อย','result':res,'updated':time.monotonic()})
+        except ValueError as e:
+            with enhance_jobs_lock:
+                if jid in enhance_jobs:
+                    enhance_jobs[jid].update({'status':'error','error':str(e),'updated':time.monotonic()})
+        except Exception:
+            with enhance_jobs_lock:
+                if jid in enhance_jobs:
+                    enhance_jobs[jid].update({'status':'error','error':'Unable to process this image. Check file format and server dependencies.','updated':time.monotonic()})
+        finally:
+            lock.release()
+    threading.Thread(target=worker,daemon=True).start()
+    return {'job_id':jid}
+
+@app.get('/api/enhance/status/{job_id}')
+def enhance_status(job_id:str):
+    _prune_enhance_jobs()
+    with enhance_jobs_lock:
+        job=enhance_jobs.get(job_id)
+        if not job: raise HTTPException(404,'Job not found or expired')
+        return {'status':job['status'],'progress':job['progress'],'message':job['message'],'error':job['error']}
+
+@app.get('/api/enhance/result/{job_id}')
+def enhance_result(job_id:str):
+    with enhance_jobs_lock:
+        job=enhance_jobs.get(job_id)
+        if not job or job['status']!='done' or not job['result']:
+            raise HTTPException(404,'Result not ready or expired')
+        result,suffix,mime=job['result']
+        enhance_jobs.pop(job_id,None)
+    return Response(result,media_type=mime,headers={'Content-Disposition':f'attachment; filename="iHatePDF-image-enhance.{suffix}"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
 @app.get('/')
 def index(): return FileResponse(ROOT/'index.html')
