@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 import fitz
 from .images import convert_image
-from .background import remove_background
+from .background import remove_background, MODEL as BG_MODEL_PATH
 from .enhance import enhance_image, is_host_pro, available_sr_models
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -53,7 +53,7 @@ def _prune_enhance_jobs():
 
 @app.get('/api/health')
 def health():
-    return {'service':'iHatePDF','version':'2.0.0','tier':'host-pro' if is_host_pro() else 'cloud','models':available_sr_models(),'translation':bool(translate_url()),'tools':sorted(SERVICES)}
+    return {'service':'iHatePDF','version':'2.0.0','tier':'host-pro' if is_host_pro() else 'cloud','bg_model':BG_MODEL_PATH.name,'models':available_sr_models(),'translation':bool(translate_url()),'tools':sorted(SERVICES)}
 
 def fail(msg): raise ValueError(msg)
 def translate_url(): return os.getenv('TRANSLATE_URL') or 'https://ihatepdf-translate.onrender.com'

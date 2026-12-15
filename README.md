@@ -122,7 +122,7 @@ docker compose -f compose.host.yaml up --build
 | Image Watermark | Local | ข้อความ ขนาด สี ตำแหน่ง ความทึบ |
 | Grayscale Image | Local | เฉดเทา |
 | Remove Metadata | Local | สร้างภาพจากพิกเซลใหม่ ไม่คัดลอก EXIF/GPS เดิม |
-| Image Background Remover | Server | ใช้โมเดล Silueta ONNX บน CPU; เลือกพื้นหลังโปร่งใสหรือสีทึบ และส่งออก PNG |
+| Image Background Remover | Server (Host Pro 1024px / Cloud) | Host Docker ใช้โมเดล BRIA RMBG-1.4 (1024px) + Guided Alpha Matting + ลบขอบสีอัตโนมัติ (fallback ไป Render `u2netp` เมื่อ Host ปิด); เลือกความเนียนขอบและพื้นหลังโปร่งใสหรือสีทึบ |
 | Enhance Image | Local (AI WebGPU/WASM) | ปรับแสง สี ลบ noise และขยายความละเอียด 1080p / 2K / 4K ด้วย AI Real-ESRGAN v3 ONNX ในเบราว์เซอร์ (ฟรี 24 ชม. ไม่อัปโหลดภาพ) พร้อมแถบเทียบก่อน–หลังและซูม 2.5× |
 | Advanced Image Converter | Server | รับ HEIC/HEIF/TIFF/ICO และไฟล์ภาพทั่วไป; ส่งออก JPG/PNG/WebP/BMP/TIFF/GIF/ICO |
 

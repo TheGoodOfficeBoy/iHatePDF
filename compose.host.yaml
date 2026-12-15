@@ -8,7 +8,7 @@ services:
     build:
       context: .
       args:
-        BG_MODEL_NAME: silueta
+        BG_MODEL_NAME: rmbg-1.4
         ENHANCE_TIER: pro
     ports:
       - "127.0.0.1:8000:8000"
