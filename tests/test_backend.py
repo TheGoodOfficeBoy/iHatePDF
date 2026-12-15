@@ -106,6 +106,10 @@ def test_image_background_remover_color_mode_and_validation(monkeypatch):
         assert out.format=='PNG' and out.mode=='RGB'
         assert out.getpixel((0,0))==(18,52,86)
     assert post('image-remove-bg',stream.getvalue(),{'mode':'invalid'},name='input.png').status_code==400
+    # Verify trim=True crops transparent margins tightly
+    trimmed=ok(post('image-remove-bg',stream.getvalue(),{'mode':'transparent','trim':True},name='input.png'))
+    with Image.open(io.BytesIO(trimmed)) as out_t:
+        assert out_t.format=='PNG' and out_t.size==(2,1)
 
 def test_mask_removes_low_confidence_and_isolated_patches():
     import numpy as np

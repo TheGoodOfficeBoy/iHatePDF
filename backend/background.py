@@ -136,6 +136,7 @@ def remove_background(data, o):
     mode = o.get('mode', 'transparent')
     color = o.get('background', '#ffffff')
     quality = o.get('quality', 'pro')
+    trim = bool(o.get('trim', False))
     if mode not in ('transparent', 'color'):
         raise ValueError('Invalid background mode')
     if quality not in QUALITY_MODES:
@@ -215,6 +216,16 @@ def remove_background(data, o):
     mask = Image.fromarray(np.rint(alpha_full * 255.0).clip(0, 255).astype(np.uint8))
     # Keep transparency that the source already had.
     im.putalpha(ImageChops.multiply(im.getchannel('A'), mask))
+    if trim:
+        alpha_arr = np.asarray(im.getchannel('A'))
+        ys, xs = np.nonzero(alpha_arr > 10)
+        if ys.size and xs.size:
+            pad = min(12, max(2, min(im.size) // 100)) if min(im.size) >= 32 else 0
+            x0 = max(0, int(xs.min()) - pad)
+            y0 = max(0, int(ys.min()) - pad)
+            x1 = min(im.width, int(xs.max()) + 1 + pad)
+            y1 = min(im.height, int(ys.max()) + 1 + pad)
+            im = im.crop((x0, y0, x1, y1))
     if mode == 'color':
         flat = Image.new('RGBA', im.size, rgb_bg + (255,))
         flat.alpha_composite(im)
