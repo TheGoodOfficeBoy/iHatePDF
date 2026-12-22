@@ -2,7 +2,7 @@
 
 เว็บจัดการ PDF และรูปภาพ ภาษาไทยแบบ Local-first ที่พัฒนาขึ้นใหม่โดยอิสระ ได้แรงบันดาลใจจากหมวดเครื่องมือของ iLovePDF ไม่ได้ใช้ซอร์สโค้ด โลโก้ หรือทรัพย์สินของเว็บไซต์ดังกล่าว และไม่เกี่ยวข้องกับผู้ให้บริการนั้น
 
-**50 เครื่องมือไม่ซ้ำ: 33 Local + 17 Server** (PDF เดิม 34 รายการ + เครื่องมือภาพใหม่ 16 รายการ; หมวดภาพแสดง 19 รายการเมื่อรวม 3 เครื่องมือเชื่อมกับ PDF) เป็น MVP ที่มีการประมวลผลจริงตามขอบเขตที่ระบุด้านล่าง ไม่ใช่ระบบระดับเดียวกับบริการเชิงพาณิชย์ทุกประการ
+**52 เครื่องมือไม่ซ้ำ: 34 Local + 18 Server** (PDF 35 รายการ + เครื่องมือภาพ 17 รายการ; หมวดภาพแสดง 20 รายการเมื่อรวม 3 เครื่องมือเชื่อมกับ PDF) เป็น MVP ที่มีการประมวลผลจริงตามขอบเขตที่ระบุด้านล่าง ไม่ใช่ระบบระดับเดียวกับบริการเชิงพาณิชย์ทุกประการ
 
 ## 1. วิธีเปิดใช้งานผ่าน GitHub Pages (ฟรีสำหรับ public repository)
 
@@ -71,6 +71,7 @@ docker compose -f compose.host.yaml up --build
 | Remove pages | Local | ลบตามเลขหน้า |
 | Extract pages | Local | เลือกหน้าและคัดลอก |
 | Organize PDF | Local | พิมพ์ลำดับหน้าใหม่ ไม่ใช่ drag thumbnails |
+| Resize Pages | Local | ปรับขนาดหน้า PDF (เช่น หน้า A3 ให้เท่าหน้าอื่น ๆ ในไฟล์ หรือเปลี่ยนเป็น A4 / A3 / Letter) |
 | Scan to PDF | Local | รูปถ่ายเอกสารเป็น PDF ไม่ใช่ระบบ QR sync หรือ deskew |
 | Compress PDF | Local | Rasterize JPEG 3 ระดับ; อาจใหญ่ขึ้นและสูญเสีย selectable text, links, forms |
 | Repair PDF | Server | เปิดแล้วเขียนโครงสร้างใหม่ ไม่รับประกันไฟล์เสียทุกชนิด |
@@ -123,7 +124,8 @@ docker compose -f compose.host.yaml up --build
 | Grayscale Image | Local | เฉดเทา |
 | Remove Metadata | Local | สร้างภาพจากพิกเซลใหม่ ไม่คัดลอก EXIF/GPS เดิม |
 | Image Background Remover | Server (Host Pro 1024px / Cloud) | Host Docker ใช้โมเดล BRIA RMBG-1.4 (1024px) + Guided Alpha Matting + ลบขอบสีอัตโนมัติ (fallback ไป Render `u2netp` เมื่อ Host ปิด); เลือกความเนียนขอบและพื้นหลังโปร่งใสหรือสีทึบ |
-| Enhance Image | Local (AI WebGPU/WASM) | ปรับแสง สี ลบ noise และขยายความละเอียด 1080p / 2K / 4K ด้วย AI Real-ESRGAN v3 ONNX ในเบราว์เซอร์ (ฟรี 24 ชม. ไม่อัปโหลดภาพ) พร้อมแถบเทียบก่อน–หลังและซูม 2.5× |
+| Enhance Image | Local (AI WebGPU/WASM) | ปรับแสง สี ลบ noise และขยายความละเอียด 1080p / 2K / 4K ด้วย AI Real-ESRGAN v3 ONNX ในเบราว์เซอร์ (ฟรี 24 ชม. ไม่อัปโหลดภาพ) พร้อมแถบเทียบก่อน–หลังและซูม 2.5× (มีตัวเลือก ✨ AI Studio Gemini เสริม) |
+| AI Edit (Gemini) | Server | ใช้ ✨ AI Studio (Gemini Nano Banana 2 Lite / 2.1) ลบวัตถุ เปลี่ยนพื้นหลัง ซ่อมภาพ หรือแต่งภาพตาม Prompt (ต้องตั้ง `GEMINI_API_KEY` บน Backend หรือใส่คีย์ในปุ่มตั้งค่า) |
 | Advanced Image Converter | Server | รับ HEIC/HEIF/TIFF/ICO และไฟล์ภาพทั่วไป; ส่งออก JPG/PNG/WebP/BMP/TIFF/GIF/ICO |
 
 - เครื่องมือภาพ Local ใช้ Canvas/createImageBitmap และ ZIP STORE ที่เขียนไว้ในโปรเจกต์ ไม่มี CDN หรือการส่งไฟล์ภาพไป Backend; รองรับการเลือกหลายไฟล์สูงสุด 30 ไฟล์ (ยกเว้น Crop และ Advanced ครั้งละ 1 ไฟล์) และดาวน์โหลด ZIP อัตโนมัติเมื่อมีหลายไฟล์

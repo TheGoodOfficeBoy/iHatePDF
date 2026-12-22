@@ -7,7 +7,8 @@ import fitz
 from .images import convert_image
 from .background import remove_background, MODEL as BG_MODEL_PATH
 from .enhance import enhance_image, is_host_pro, available_sr_models
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from .gemini_ai import GEMINI_MODELS, gemini_summarize, gemini_translate, gemini_ocr_pdf, gemini_edit_image
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,11 +21,12 @@ SERVICES={'word-pdf':{'.doc','.docx','.odt'},'ppt-pdf':{'.ppt','.pptx','.odp'},'
 SERVICES['image-advanced']={'.jpg','.jpeg','.png','.webp','.bmp','.gif','.avif','.heic','.heif','.tif','.tiff','.ico'}
 SERVICES['image-remove-bg']={'.jpg','.jpeg','.png','.webp','.bmp'}
 SERVICES['image-enhance']={'.jpg','.jpeg','.png','.webp','.bmp','.gif','.avif','.heic','.heif','.tif','.tiff'}
+SERVICES['image-ai-edit']={'.jpg','.jpeg','.png','.webp','.bmp','.heic','.heif','.tif','.tiff'}
 app=FastAPI(title='iHatePDF API',version='2.0.0',docs_url=None,redoc_url=None)
 origins=[x.strip() for x in os.environ.get('ALLOWED_ORIGINS','').split(',') if x.strip()]
 if is_host_pro() and not origins:
     origins=['https://thegoodofficeboy.github.io','http://localhost:8080','http://127.0.0.1:8080','http://localhost:8000','http://127.0.0.1:8000']
-if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','OPTIONS'],allow_headers=['Content-Type'],expose_headers=['Content-Disposition'],allow_credentials=False)
+if origins: app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','OPTIONS'],allow_headers=['Content-Type','X-Gemini-Key'],expose_headers=['Content-Disposition'],allow_credentials=False)
 @app.middleware('http')
 async def pna_header(request,call_next):
     origin=request.headers.get('origin','')
@@ -32,7 +34,7 @@ async def pna_header(request,call_next):
         return Response(status_code=204,headers={
             'Access-Control-Allow-Origin':origin,
             'Access-Control-Allow-Methods':'GET, POST, OPTIONS',
-            'Access-Control-Allow-Headers':request.headers.get('access-control-request-headers','Content-Type'),
+            'Access-Control-Allow-Headers':request.headers.get('access-control-request-headers','Content-Type, X-Gemini-Key'),
             'Access-Control-Allow-Private-Network':'true',
             'Access-Control-Max-Age':'600',
             'Vary':'Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network',
@@ -53,7 +55,7 @@ def _prune_enhance_jobs():
 
 @app.get('/api/health')
 def health():
-    return {'service':'iHatePDF','version':'2.0.0','tier':'host-pro' if is_host_pro() else 'cloud','bg_model':BG_MODEL_PATH.name,'models':available_sr_models(),'translation':bool(translate_url()),'tools':sorted(SERVICES)}
+    return {'service':'iHatePDF','version':'2.0.0','tier':'host-pro' if is_host_pro() else 'cloud','bg_model':BG_MODEL_PATH.name,'models':available_sr_models(),'gemini':bool(os.getenv('GEMINI_API_KEY')),'gemini_models':GEMINI_MODELS,'translation':bool(translate_url()),'tools':sorted(SERVICES)}
 
 def fail(msg): raise ValueError(msg)
 def translate_url(): return os.getenv('TRANSLATE_URL') or 'https://ihatepdf-translate.onrender.com'
@@ -205,9 +207,12 @@ def translate(text,o):
         r=httpx.post(url.rstrip('/')+'/translate',json=payload,timeout=90,follow_redirects=False);r.raise_for_status();return r.json()['translatedText']
     except Exception: fail('Translation service unavailable or language not supported')
 
-def process(tool,data,ext,o,tmp):
+def process(tool,data,ext,o,tmp,gemini_key=None):
     if tool=='image-remove-bg': return remove_background(data,o)
-    if tool=='image-enhance': return enhance_image(data,ext,o)
+    if tool=='image-ai-edit': return gemini_edit_image(data,ext,o,gemini_key)
+    if tool=='image-enhance':
+        if o.get('engine')=='gemini': return gemini_edit_image(data,ext,o,gemini_key)
+        return enhance_image(data,ext,o)
     if tool=='image-advanced': return convert_image(data,ext,o)
     if tool in {'word-pdf','ppt-pdf','excel-pdf'}: return office(data,ext,tmp),'pdf','application/pdf'
     if tool=='html-pdf': return html_pdf(data),'pdf','application/pdf'
@@ -220,7 +225,9 @@ def process(tool,data,ext,o,tmp):
             return pdf_bytes(doc,encryption=fitz.PDF_ENCRYPT_AES_256,user_pw=pw,owner_pw=pw),'pdf','application/pdf'
         if tool=='repair': return pdf_bytes(doc),'pdf','application/pdf'
         if tool=='pdfa': return pdfa(data,tmp),'pdf','application/pdf'
-        if tool=='ocr': return ocr_pdf(doc,o,tmp),'pdf','application/pdf'
+        if tool=='ocr':
+            if o.get('engine')=='gemini': return gemini_ocr_pdf(doc,optstr(o,'lang','tha+eng',30),gemini_key),'pdf','application/pdf'
+            return ocr_pdf(doc,o,tmp),'pdf','application/pdf'
         if tool=='pdf-word': return docx_from(doc),'docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document'
         if tool=='pdf-excel': return excel_from(doc),'xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         if tool=='pdf-ppt': return ppt_from(doc),'pptx','application/vnd.openxmlformats-officedocument.presentationml.presentation'
@@ -247,12 +254,16 @@ def process(tool,data,ext,o,tmp):
             return pdf_bytes(doc),'pdf','application/pdf'
         text='\n\n'.join(p.get_text(sort=True) for p in doc)
         if not text.strip(): fail('No selectable text. Run OCR first.')
-        if tool=='summarize': return summary(text,optint(o,'sentences',8,1,30)).encode(),'txt','text/plain; charset=utf-8'
-        if tool=='translate': return translate(text,o).encode(),'txt','text/plain; charset=utf-8'
+        if tool=='summarize':
+            if o.get('engine')=='gemini': return gemini_summarize(text,optint(o,'sentences',8,1,30),gemini_key).encode(),'txt','text/plain; charset=utf-8'
+            return summary(text,optint(o,'sentences',8,1,30)).encode(),'txt','text/plain; charset=utf-8'
+        if tool=='translate':
+            if o.get('engine')=='gemini': return gemini_translate(text,optstr(o,'source','auto',10),optstr(o,'target','th',10),gemini_key).encode(),'txt','text/plain; charset=utf-8'
+            return translate(text,o).encode(),'txt','text/plain; charset=utf-8'
     fail('Unsupported tool')
 
 @app.post('/api/process/{tool}')
-def process_endpoint(tool:str,files:list[UploadFile]=File(...),options:str=Form('{}')):
+def process_endpoint(tool:str,files:list[UploadFile]=File(...),options:str=Form('{}'),x_gemini_key:str|None=Header(default=None)):
     if tool not in SERVICES: raise HTTPException(404,'Unknown tool')
     if len(files)!=1: raise HTTPException(400,'This tool accepts exactly one file')
     if len(options)>10000: raise HTTPException(400,'Options too large')
@@ -267,7 +278,7 @@ def process_endpoint(tool:str,files:list[UploadFile]=File(...),options:str=Form(
         data=f.file.read(MAX_BYTES+1)
         if not data or len(data)>MAX_BYTES: raise HTTPException(413,'Empty file or maximum 100 MB exceeded')
         with tempfile.TemporaryDirectory(prefix='ihatepdf-') as folder:
-            result,suffix,mime=process(tool,data,ext,o,Path(folder))
+            result,suffix,mime=process(tool,data,ext,o,Path(folder),gemini_key=x_gemini_key)
         if len(result)>MAX_OUTPUT: raise HTTPException(413,'Output exceeds 150 MB')
         return Response(result,media_type=mime,headers={'Content-Disposition':f'attachment; filename="iHatePDF-{tool}.{suffix}"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
     except HTTPException: raise
@@ -276,7 +287,7 @@ def process_endpoint(tool:str,files:list[UploadFile]=File(...),options:str=Form(
     finally: lock.release();f.file.close()
 
 @app.post('/api/enhance/start')
-def enhance_start(files:list[UploadFile]=File(...),options:str=Form('{}')):
+def enhance_start(files:list[UploadFile]=File(...),options:str=Form('{}'),x_gemini_key:str|None=Header(default=None)):
     _prune_enhance_jobs()
     if len(files)!=1: raise HTTPException(400,'This tool accepts exactly one file')
     if len(options)>10000: raise HTTPException(400,'Options too large')
@@ -301,7 +312,7 @@ def enhance_start(files:list[UploadFile]=File(...),options:str=Form('{}')):
                 if jid in enhance_jobs:
                     enhance_jobs[jid].update({'progress':pct,'message':msg,'updated':time.monotonic()})
         try:
-            res=enhance_image(data,ext,o,progress=on_progress)
+            res=gemini_edit_image(data,ext,o,x_gemini_key) if o.get('engine')=='gemini' else enhance_image(data,ext,o,progress=on_progress)
             if len(res[0])>MAX_OUTPUT: raise ValueError('Output exceeds 150 MB')
             with enhance_jobs_lock:
                 if jid in enhance_jobs:

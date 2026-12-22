@@ -265,3 +265,37 @@ def test_image_enhance_ai_sr_tiled_onnx(monkeypatch,tmp_path):
     assert dl.status_code==200 and 'attachment' in dl.headers['content-disposition']
     with Image.open(io.BytesIO(dl.content)) as out2:
         assert out2.format=='PNG' and out2.size==(120,60)
+
+def test_gemini_ai_studio_routes_with_mock(monkeypatch,pdf):
+    import base64
+    from types import SimpleNamespace
+    from PIL import Image
+
+    # Missing key returns clean HTTP 400
+    monkeypatch.delenv('GEMINI_API_KEY',raising=False)
+    assert post('summarize',pdf,{'engine':'gemini'}).status_code==400
+
+    called=[]
+    img_buf=io.BytesIO();Image.new('RGB',(16,16),(10,20,30)).save(img_buf,format='PNG')
+    b64_out=base64.b64encode(img_buf.getvalue()).decode('ascii')
+
+    class FakeInteractions:
+        def create(self,**kwargs):
+            called.append(kwargs['model'])
+            if 'image' in kwargs['model'] or 'banana' in kwargs['model']:
+                return SimpleNamespace(output_image=SimpleNamespace(data=b64_out),output_text='')
+            return SimpleNamespace(output_text='Gemini mock output',output_image=None)
+
+    monkeypatch.setattr('backend.gemini_ai._client',lambda key:SimpleNamespace(interactions=FakeInteractions()))
+    # Summarize uses gemini-3.1-flash-lite
+    r_sum=client.post('/api/process/summarize',files={'files':('in.pdf',pdf,'application/pdf')},data={'options':json.dumps({'engine':'gemini','sentences':3})},headers={'X-Gemini-Key':'test-key'})
+    assert r_sum.status_code==200 and b'Gemini mock output' in r_sum.content
+    # Translate uses gemini-3.1-flash-lite
+    r_tr=client.post('/api/process/translate',files={'files':('in.pdf',pdf,'application/pdf')},data={'options':json.dumps({'engine':'gemini','source':'en','target':'th'})},headers={'X-Gemini-Key':'test-key'})
+    assert r_tr.status_code==200 and b'Gemini mock output' in r_tr.content
+    # AI Edit uses gemini-3.1-flash-lite-image (fast) and gemini-nano-banana-2.1 (high)
+    r_ed=client.post('/api/process/image-ai-edit',files={'files':('in.png',img_buf.getvalue(),'image/png')},data={'options':json.dumps({'task':'remove-object','quality':'fast','format':'png'})},headers={'X-Gemini-Key':'test-key'})
+    assert r_ed.status_code==200
+    r_ed2=client.post('/api/process/image-ai-edit',files={'files':('in.png',img_buf.getvalue(),'image/png')},data={'options':json.dumps({'task':'studio-enhance','quality':'high','format':'jpg'})},headers={'X-Gemini-Key':'test-key'})
+    assert r_ed2.status_code==200
+    assert called==['gemini-3.1-flash-lite','gemini-3.1-flash-lite','gemini-3.1-flash-lite-image','gemini-nano-banana-2.1']
