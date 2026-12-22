@@ -15,6 +15,7 @@ services:
     environment:
       HOST_PRO: "1"
       SR_THREADS: ${SR_THREADS:-10}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://thegoodofficeboy.github.io,http://localhost:8080,http://127.0.0.1:8080,http://localhost:8000,http://127.0.0.1:8000}
       TRANSLATE_URL: ${TRANSLATE_URL:-}
       TRANSLATE_API_KEY: ${TRANSLATE_API_KEY:-}
