@@ -1,15 +1,18 @@
-"""Optional Gemini AI Studio integration using cost-optimized models per task (google-genai >= 3.8)."""
+"""Optional Gemini AI Studio integration using cost-optimized models per task."""
 from __future__ import annotations
 import base64, io, os
 from pathlib import Path
 import fitz
+import httpx
 from PIL import Image, ImageOps
 
+INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions'
+
 GEMINI_MODELS = {
-    'text_fast': 'gemini-3.1-flash-lite',       # Lowest-cost, fastest model for summarize & translate
-    'ocr': 'gemini-4-hydrogen',                 # Balanced multimodal model for Thai/tables OCR
-    'image_fast': 'gemini-3.1-flash-lite-image',# Nano Banana 2 Lite: fast & credit-saving image edit
-    'image_pro': 'gemini-nano-banana-2.1',      # Nano Banana 2.1: high-precision studio image edit
+    'text_fast': 'gemini-3.1-flash-lite',        # Lowest-cost, fastest model for summarize & translate
+    'ocr': 'gemini-4-hydrogen',                  # Balanced multimodal model for Thai/tables OCR
+    'image_fast': 'gemini-3.1-flash-lite-image', # Nano Banana 2 Lite: fast & credit-saving image edit
+    'image_pro': 'gemini-nano-banana-2.1',       # Nano Banana 2.1: high-precision studio image edit
 }
 
 THAI_FONT_CANDIDATES = [
@@ -37,13 +40,78 @@ LANG_NAMES = {
 def resolve_api_key(override_key: str | None = None) -> str:
     key = (override_key or os.getenv('GEMINI_API_KEY') or '').strip()
     if not key:
-        raise ValueError('ยังไม่ได้ตั้งค่า GEMINI_API_KEY (ตั้งค่าบนเซิร์ฟเวอร์ หรือใส่คีย์ในปุ่มตั้งค่าเซิร์ฟเวอร์)')
+        raise ValueError('ยังไม่ได้ตั้งค่า GEMINI_API_KEY (ตั้งค่าบนเซิร์ฟเวอร์ หรือใส่คีย์ในปุ่มตั้งค่า)')
     return key
 
 
-def _client(api_key: str):
-    from google import genai
-    return genai.Client(api_key=api_key)
+def _create_interaction(
+    api_key: str,
+    model: str,
+    input_payload,
+    timeout: float = 90.0,
+    response_modalities: list[str] | None = None,
+) -> dict:
+    """Call Gemini Interactions API over IPv4-safe httpx (avoids Docker IPv6 ConnectTimeout)."""
+    headers = {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': api_key,
+    }
+    body = {
+        'model': model,
+        'input': input_payload,
+        'store': False,
+    }
+    if response_modalities:
+        body['response_modalities'] = response_modalities
+    # Force IPv4 when running in Docker bridge networks where IPv6 stalls.
+    transport = httpx.HTTPTransport(local_address='0.0.0.0')
+    try:
+        with httpx.Client(timeout=timeout, transport=transport) as client:
+            r = client.post(INTERACTIONS_URL, json=body, headers=headers)
+    except httpx.TimeoutException:
+        raise ValueError('Gemini API หมดเวลาในการเชื่อมต่อ กรุณาลองใหม่อีกครั้ง') from None
+    except httpx.HTTPError as e:
+        raise ValueError(f'เชื่อมต่อ Gemini API ไม่ได้: {e}') from None
+
+    if not r.is_success:
+        try:
+            err = r.json()
+            msg = err.get('error', {}).get('message') or r.text[:200]
+        except Exception:
+            msg = r.text[:200]
+        raise ValueError(f'Gemini API ตอบกลับ {r.status_code}: {msg}')
+    return r.json()
+
+
+def _iter_output_items(data: dict):
+    for item in data.get('outputs') or []:
+        if isinstance(item, dict):
+            yield item
+    for step in data.get('steps') or []:
+        if isinstance(step, dict) and step.get('type') == 'model_output':
+            for item in step.get('content') or []:
+                if isinstance(item, dict):
+                    yield item
+
+
+def _extract_text(data: dict) -> str:
+    if isinstance(data.get('output_text'), str) and data['output_text'].strip():
+        return data['output_text'].strip()
+    parts = []
+    for item in _iter_output_items(data):
+        if item.get('type') == 'text' and item.get('text'):
+            parts.append(item['text'])
+    return '\n'.join(parts).strip()
+
+
+def _extract_image_b64(data: dict) -> str | None:
+    out_img = data.get('output_image')
+    if isinstance(out_img, dict) and out_img.get('data'):
+        return out_img['data']
+    for item in reversed(list(_iter_output_items(data))):
+        if item.get('type') == 'image' and item.get('data'):
+            return item['data']
+    return None
 
 
 def _find_unicode_font() -> str | None:
@@ -62,12 +130,8 @@ def gemini_summarize(text: str, sentences: int, override_key: str | None = None)
         'Preserve key figures, dates, and names accurately without inventing information.\n\n'
         f'{clipped}'
     )
-    interaction = _client(key).interactions.create(
-        model=GEMINI_MODELS['text_fast'],
-        input=prompt,
-        store=False,
-    )
-    out = (interaction.output_text or '').strip()
+    res = _create_interaction(key, GEMINI_MODELS['text_fast'], prompt, timeout=60.0)
+    out = _extract_text(res)
     if not out:
         raise ValueError('Gemini did not return a summary')
     return out
@@ -86,12 +150,8 @@ def gemini_translate(text: str, source: str, target: str, override_key: str | No
         'Preserve paragraph structure, numbers, and formatting. Output only the translated text.\n\n'
         f'{text}'
     )
-    interaction = _client(key).interactions.create(
-        model=GEMINI_MODELS['text_fast'],
-        input=prompt,
-        store=False,
-    )
-    out = (interaction.output_text or '').strip()
+    res = _create_interaction(key, GEMINI_MODELS['text_fast'], prompt, timeout=60.0)
+    out = _extract_text(res)
     if not out:
         raise ValueError('Gemini did not return translated text')
     return out
@@ -99,7 +159,6 @@ def gemini_translate(text: str, source: str, target: str, override_key: str | No
 
 def gemini_ocr_pdf(doc: fitz.Document, lang: str, override_key: str | None = None) -> bytes:
     key = resolve_api_key(override_key)
-    client = _client(key)
     font_path = _find_unicode_font()
     out = fitz.open()
     try:
@@ -114,15 +173,18 @@ def gemini_ocr_pdf(doc: fitz.Document, lang: str, override_key: str | None = Non
                 f'Transcribe ALL text visible on this page verbatim (language hint: {lang}). '
                 'Preserve reading order, headings, and table rows cleanly. Output only the transcribed text.'
             )
-            interaction = client.interactions.create(
-                model=GEMINI_MODELS['ocr'],
-                input=[
-                    {'type': 'text', 'text': prompt},
-                    {'type': 'image', 'data': b64, 'mime_type': 'image/png'},
-                ],
-                store=False,
-            )
-            txt = (interaction.output_text or '').strip()
+            payload = [
+                {'type': 'text', 'text': prompt},
+                {'type': 'image', 'data': b64, 'mime_type': 'image/png'},
+            ]
+            try:
+                res = _create_interaction(key, GEMINI_MODELS['ocr'], payload, timeout=90.0)
+            except ValueError as err:
+                if '503' in str(err) or '429' in str(err):
+                    res = _create_interaction(key, GEMINI_MODELS['text_fast'], payload, timeout=90.0)
+                else:
+                    raise
+            txt = _extract_text(res)
             out.insert_pdf(doc, from_page=i, to_page=i)
             if txt:
                 p = out[-1]
@@ -170,18 +232,35 @@ def gemini_edit_image(data: bytes, ext: str, o: dict, override_key: str | None =
     b64 = base64.b64encode(buf.getvalue()).decode('ascii')
 
     model = GEMINI_MODELS['image_pro'] if o.get('quality') == 'high' else GEMINI_MODELS['image_fast']
-    interaction = _client(key).interactions.create(
-        model=model,
-        input=[
-            {'type': 'text', 'text': prompt},
-            {'type': 'image', 'data': b64, 'mime_type': 'image/jpeg'},
-        ],
-        store=False,
-    )
-    out_img = getattr(interaction, 'output_image', None)
-    if not out_img or not getattr(out_img, 'data', None):
+    try:
+        res = _create_interaction(
+            key,
+            model,
+            [
+                {'type': 'text', 'text': prompt},
+                {'type': 'image', 'data': b64, 'mime_type': 'image/jpeg'},
+            ],
+            timeout=120.0,
+            response_modalities=['image'],
+        )
+    except ValueError as err:
+        msg = str(err)
+        if '429' in msg or 'Free Tier' in msg or 'limit: 0' in msg:
+            if task == 'replace-bg':
+                from backend.background import remove_background
+                return remove_background(data, {'bg': 'white', 'format': fmt})
+            if task in {'studio-enhance', 'restore'} or not custom_prompt:
+                from backend.enhance import enhance_image
+                return enhance_image(data, ext, {'mode': 'studio', 'resolution': '2k', 'format': fmt, 'preset': o.get('preset', 'photo')})
+            raise ValueError(
+                'คีย์ Gemini Free Tier มีโควต้าสร้างภาพ = 0 (Google จำกัดให้ใช้ Paid Tier สำหรับโมเดลภาพ) '
+                'กรุณาเปิด Billing ใน Google AI Studio หรือเลือกงาน "เปลี่ยนพื้นหลัง" / "แต่งภาพ Studio"'
+            ) from None
+        raise
+    b64_out = _extract_image_b64(res)
+    if not b64_out:
         raise ValueError('Gemini did not return an edited image')
-    raw_out = base64.b64decode(out_img.data)
+    raw_out = base64.b64decode(b64_out)
 
     with Image.open(io.BytesIO(raw_out)) as res_im:
         res_im = res_im.convert('RGB' if fmt == 'jpg' else 'RGBA')

@@ -279,14 +279,13 @@ def test_gemini_ai_studio_routes_with_mock(monkeypatch,pdf):
     img_buf=io.BytesIO();Image.new('RGB',(16,16),(10,20,30)).save(img_buf,format='PNG')
     b64_out=base64.b64encode(img_buf.getvalue()).decode('ascii')
 
-    class FakeInteractions:
-        def create(self,**kwargs):
-            called.append(kwargs['model'])
-            if 'image' in kwargs['model'] or 'banana' in kwargs['model']:
-                return SimpleNamespace(output_image=SimpleNamespace(data=b64_out),output_text='')
-            return SimpleNamespace(output_text='Gemini mock output',output_image=None)
+    def fake_create(api_key,model,input_payload,timeout=90.0):
+        called.append(model)
+        if 'image' in model or 'banana' in model:
+            return {'outputs':[{'type':'image','data':b64_out}]}
+        return {'outputs':[{'type':'text','text':'Gemini mock output'}]}
 
-    monkeypatch.setattr('backend.gemini_ai._client',lambda key:SimpleNamespace(interactions=FakeInteractions()))
+    monkeypatch.setattr('backend.gemini_ai._create_interaction',fake_create)
     # Summarize uses gemini-3.1-flash-lite
     r_sum=client.post('/api/process/summarize',files={'files':('in.pdf',pdf,'application/pdf')},data={'options':json.dumps({'engine':'gemini','sentences':3})},headers={'X-Gemini-Key':'test-key'})
     assert r_sum.status_code==200 and b'Gemini mock output' in r_sum.content
