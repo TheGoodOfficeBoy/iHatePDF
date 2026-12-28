@@ -1,6 +1,6 @@
 """Optional Gemini AI Studio integration using cost-optimized models per task."""
 from __future__ import annotations
-import base64, io, os
+import base64, io, os, re, time
 from pathlib import Path
 import fitz
 import httpx
@@ -9,11 +9,15 @@ from PIL import Image, ImageOps
 INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions'
 
 GEMINI_MODELS = {
-    'text_fast': 'gemini-3.1-flash-lite',        # Lowest-cost, fastest model for summarize & translate
-    'ocr': 'gemini-4-hydrogen',                  # Balanced multimodal model for Thai/tables OCR
-    'image_fast': 'gemini-3.1-flash-lite-image', # Nano Banana 2 Lite: fast & credit-saving image edit
-    'image_pro': 'gemini-nano-banana-2.1',       # Nano Banana 2.1: high-precision studio image edit
+    'text_fast': 'gemini-3.1-flash-lite',        # Verified Free-Tier primary for summarize & translate
+    'ocr': 'gemini-3.1-flash-lite',              # Verified Free-Tier primary (avoids gemini-4-hydrogen timeouts/503)
+    'image_fast': 'gemini-3.1-flash-lite-image', # Nano Banana 2 Lite (Paid Tier required; falls back cleanly on Free Tier)
+    'image_pro': 'gemini-nano-banana-2.1',       # Nano Banana 2.1 (Paid Tier required)
 }
+
+GEMINI_TEXT_FALLBACKS = ('gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-lite-latest')
+GEMINI_OCR_FALLBACKS = ('gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash')
+_LAST_CALL_AT = 0.0
 
 THAI_FONT_CANDIDATES = [
     '/usr/share/fonts/truetype/tlwg/Garuda.ttf',
@@ -44,14 +48,29 @@ def resolve_api_key(override_key: str | None = None) -> str:
     return key
 
 
+def _parse_retry_after(resp: httpx.Response, text: str, attempt: int) -> float:
+    ra = resp.headers.get('retry-after')
+    if ra:
+        try:
+            return min(60.0, max(1.0, float(ra) + 0.8))
+        except ValueError:
+            pass
+    m = re.search(r'retry(?:\s+in|\s+after)?\s*[:=]?\s*"?(\d+(?:\.\d+)?)\s*s', text, re.I)
+    if m:
+        return min(60.0, float(m.group(1)) + 1.0)
+    return min(45.0, 3.5 * (2 ** attempt))
+
+
 def _create_interaction(
     api_key: str,
     model: str,
     input_payload,
     timeout: float = 90.0,
     response_modalities: list[str] | None = None,
+    max_retries: int = 2,
 ) -> dict:
-    """Call Gemini Interactions API over IPv4-safe httpx (avoids Docker IPv6 ConnectTimeout)."""
+    """Call Gemini Interactions API smoothly with pacing, Retry-After, and exponential backoff."""
+    global _LAST_CALL_AT
     headers = {
         'Content-Type': 'application/json',
         'x-goog-api-key': api_key,
@@ -63,24 +82,61 @@ def _create_interaction(
     }
     if response_modalities:
         body['response_modalities'] = response_modalities
-    # Force IPv4 when running in Docker bridge networks where IPv6 stalls.
     transport = httpx.HTTPTransport(local_address='0.0.0.0')
-    try:
-        with httpx.Client(timeout=timeout, transport=transport) as client:
-            r = client.post(INTERACTIONS_URL, json=body, headers=headers)
-    except httpx.TimeoutException:
-        raise ValueError('Gemini API หมดเวลาในการเชื่อมต่อ กรุณาลองใหม่อีกครั้ง') from None
-    except httpx.HTTPError as e:
-        raise ValueError(f'เชื่อมต่อ Gemini API ไม่ได้: {e}') from None
+    last_err = ''
+    for attempt in range(max_retries + 1):
+        gap = 4.2 - (time.monotonic() - _LAST_CALL_AT)
+        if gap > 0.05:
+            time.sleep(min(gap, 5.0))
+        _LAST_CALL_AT = time.monotonic()
+        try:
+            with httpx.Client(timeout=timeout, transport=transport) as client:
+                r = client.post(INTERACTIONS_URL, json=body, headers=headers)
+        except httpx.TimeoutException:
+            last_err = 'Gemini API หมดเวลาในการเชื่อมต่อ กรุณาลองใหม่อีกครั้ง'
+            if attempt < max_retries:
+                time.sleep(min(30.0, 3.0 * (2 ** attempt)))
+                continue
+            raise ValueError(last_err) from None
+        except httpx.HTTPError as e:
+            last_err = f'เชื่อมต่อ Gemini API ไม่ได้: {e}'
+            if attempt < max_retries:
+                time.sleep(min(30.0, 3.0 * (2 ** attempt)))
+                continue
+            raise ValueError(last_err) from None
 
-    if not r.is_success:
+        if r.is_success:
+            return r.json()
+
         try:
             err = r.json()
             msg = err.get('error', {}).get('message') or r.text[:200]
         except Exception:
             msg = r.text[:200]
-        raise ValueError(f'Gemini API ตอบกลับ {r.status_code}: {msg}')
-    return r.json()
+        last_err = f'Gemini API ตอบกลับ {r.status_code}: {msg}'
+        # Do not retry permanent failures or hard Free-Tier zero quotas
+        if r.status_code in {400, 401, 402, 403, 404}:
+            raise ValueError(last_err)
+        if r.status_code == 429 and re.search(r'limit:\s*0|zero\s+quota|Free Tier', msg, re.I):
+            raise ValueError(last_err)
+        if r.status_code in {429, 500, 502, 503, 504, 529} and attempt < max_retries:
+            time.sleep(_parse_retry_after(r, msg, attempt))
+            continue
+        raise ValueError(last_err)
+    raise ValueError(last_err or 'Gemini API failed')
+
+
+def _call_with_fallbacks(api_key: str, models: tuple[str, ...], input_payload, timeout: float = 90.0) -> dict:
+    last_err: ValueError | None = None
+    for m in models:
+        try:
+            return _create_interaction(api_key, m, input_payload, timeout=timeout)
+        except ValueError as err:
+            last_err = err
+            if any(code in str(err) for code in ('401', '403')):
+                raise
+    assert last_err is not None
+    raise last_err
 
 
 def _iter_output_items(data: dict):
@@ -130,7 +186,7 @@ def gemini_summarize(text: str, sentences: int, override_key: str | None = None)
         'Preserve key figures, dates, and names accurately without inventing information.\n\n'
         f'{clipped}'
     )
-    res = _create_interaction(key, GEMINI_MODELS['text_fast'], prompt, timeout=60.0)
+    res = _call_with_fallbacks(key, GEMINI_TEXT_FALLBACKS, prompt, timeout=60.0)
     out = _extract_text(res)
     if not out:
         raise ValueError('Gemini did not return a summary')
@@ -150,7 +206,7 @@ def gemini_translate(text: str, source: str, target: str, override_key: str | No
         'Preserve paragraph structure, numbers, and formatting. Output only the translated text.\n\n'
         f'{text}'
     )
-    res = _create_interaction(key, GEMINI_MODELS['text_fast'], prompt, timeout=60.0)
+    res = _call_with_fallbacks(key, GEMINI_TEXT_FALLBACKS, prompt, timeout=60.0)
     out = _extract_text(res)
     if not out:
         raise ValueError('Gemini did not return translated text')
@@ -177,13 +233,7 @@ def gemini_ocr_pdf(doc: fitz.Document, lang: str, override_key: str | None = Non
                 {'type': 'text', 'text': prompt},
                 {'type': 'image', 'data': b64, 'mime_type': 'image/png'},
             ]
-            try:
-                res = _create_interaction(key, GEMINI_MODELS['ocr'], payload, timeout=90.0)
-            except ValueError as err:
-                if '503' in str(err) or '429' in str(err):
-                    res = _create_interaction(key, GEMINI_MODELS['text_fast'], payload, timeout=90.0)
-                else:
-                    raise
+            res = _call_with_fallbacks(key, GEMINI_OCR_FALLBACKS, payload, timeout=90.0)
             txt = _extract_text(res)
             out.insert_pdf(doc, from_page=i, to_page=i)
             if txt:

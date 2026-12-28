@@ -279,11 +279,11 @@ def test_gemini_ai_studio_routes_with_mock(monkeypatch,pdf):
     img_buf=io.BytesIO();Image.new('RGB',(16,16),(10,20,30)).save(img_buf,format='PNG')
     b64_out=base64.b64encode(img_buf.getvalue()).decode('ascii')
 
-    def fake_create(api_key,model,input_payload,timeout=90.0):
+    def fake_create(api_key,model,input_payload,timeout=90.0,response_modalities=None,max_retries=2):
         called.append(model)
         if 'image' in model or 'banana' in model:
-            return {'outputs':[{'type':'image','data':b64_out}]}
-        return {'outputs':[{'type':'text','text':'Gemini mock output'}]}
+            return {'steps':[{'type':'model_output','content':[{'type':'image','data':b64_out}]}]}
+        return {'steps':[{'type':'model_output','content':[{'type':'text','text':'Gemini mock output'}]}]}
 
     monkeypatch.setattr('backend.gemini_ai._create_interaction',fake_create)
     # Summarize uses gemini-3.1-flash-lite
