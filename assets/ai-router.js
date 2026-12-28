@@ -26,16 +26,18 @@ export const FREE_MODELS = {
     'gemini-3.1-flash-lite-image',
     'gemini-nano-banana-2.1',
   ],
-  // OpenRouter strictly `:free` models (zero cost, no credit card required)
+  // Verified live OpenRouter strictly `:free` models (zero cost, no credit card required)
   openrouterText: [
-    'qwen/qwen3.8-27b:free',
-    'google/gemma-4-26b-a4b-it:free',
-    'nvidia/nemotron-3.5-super-vl:free',
     'openrouter/free',
+    'nvidia/nemotron-3.5-lightning:free',
+    'google/gemma-4-31b-it:free',
+    'google/gemma-4-26b-a4b-it:free',
+    'nvidia/nemotron-3-ultra-550b-a55b:free',
+    'z-ai/glm-5.3:free',
   ],
   openrouterVision: [
     'nvidia/nemotron-3.5-super-vl:free',
-    'qwen/qwen3.8-27b:free',
+    'google/gemma-4-31b-it:free',
     'google/gemma-4-26b-a4b-it:free',
     'openrouter/free',
   ],
@@ -172,7 +174,7 @@ async function callGeminiOnce(key, model, inputPayload, { timeoutMs = 90000, res
   return json;
 }
 
-async function callOpenRouterOnce(key, model, messages, { timeoutMs = 90000, maxTokens = 2048 } = {}) {
+async function callOpenRouterOnce(key, model, messages, { timeoutMs = 90000, maxTokens = 4096 } = {}) {
   const res = await fetch(OPENROUTER_CHAT_URL, {
     method: 'POST',
     headers: {
@@ -272,7 +274,7 @@ function buildVisionCandidates(keys) {
   return list;
 }
 
-export async function generateTextSmooth(prompt, { progress, pct = 20, maxTokens = 2048 } = {}) {
+export async function generateTextSmooth(prompt, { progress, pct = 20, maxTokens = 4096 } = {}) {
   const keys = getSavedKeys();
   const candidates = buildTextCandidates(keys);
   if (!candidates.length) {
@@ -803,9 +805,15 @@ export async function testProviderKey(provider, rawKey) {
     return '🟢 Gemini Free-Tier ใช้งานได้ (gemini-3.1-flash-lite)';
   }
   if (provider === 'openrouter') {
-    const txt = await callOpenRouterOnce(key, 'openrouter/free', [{ role: 'user', content: 'Reply OK' }], { timeoutMs: 25000, maxTokens: 16 });
-    if (!txt) throw Error('ไม่ได้รับข้อความตอบกลับ');
-    return '🟢 OpenRouter Free-Tier ใช้งานได้ (openrouter/free)';
+    for (const model of ['nvidia/nemotron-3.5-super-vl:free', 'openrouter/free']) {
+      try {
+        const txt = await callOpenRouterOnce(key, model, [{ role: 'user', content: 'Reply OK' }], { timeoutMs: 30000, maxTokens: 512 });
+        if (txt) return `🟢 OpenRouter Free-Tier ใช้งานได้ (${model})`;
+      } catch (e) {
+        if (e?.status === 401 || e?.status === 403) throw e;
+      }
+    }
+    throw Error('โมเดล :free ไม่ตอบข้อความกลับชั่วคราว กรุณาลองอีกครั้ง');
   }
   if (provider === 'hf') {
     const res = await fetch('https://huggingface.co/api/whoami-v2', {
